@@ -31,6 +31,7 @@ import {
     Check,
 } from 'lucide-vue-next';
 import { getArticle, getCurrentUser, saveArticle, slugify, uploadArticleImage } from '../lib/articles';
+import { generateArticleSummary } from '../lib/ai';
 import { markdownToHtml } from '../lib/markdown';
 import {
   DraggableTableView,
@@ -57,6 +58,8 @@ const preview = ref(false);
 const saving = ref(false);
 const saveMessage = ref('保存しました');
 const saveError = ref('');
+const summaryError = ref('');
+const summaryBusy = ref(false);
 const publishedUrl = ref('');
 const ready = ref(false);
 const fileInput = ref();
@@ -447,6 +450,24 @@ function getCanvasSummary() {
     const text = editor.value?.getText().trim() ?? '';
     return text.split(/[。\n]/).find(Boolean)?.slice(0, 160) ?? '';
 }
+async function generateSummary() {
+    const content = editor.value?.getText().trim() ?? '';
+    if (!content) {
+        summaryError.value = '概要を作成する本文を入力してください。';
+        return;
+    }
+    summaryBusy.value = true;
+    summaryError.value = '';
+    try {
+        summary.value = await generateArticleSummary(content);
+    }
+    catch (error) {
+        summaryError.value = error instanceof Error ? error.message : 'AI概要を生成できませんでした。';
+    }
+    finally {
+        summaryBusy.value = false;
+    }
+}
 const SpeechBlockquote = Blockquote.extend({
     addAttributes() {
         return {
@@ -799,11 +820,15 @@ onBeforeUnmount(() => {
     <div class="editor-workspace">
       <aside class="editor-sidebar">
         <div class="sidebar-heading"><span>記事の設定</span><button aria-label="設定を折りたたむ"><ChevronDown :size="15" /></button></div>
-        <label class="summary-setting">
-          <input v-model="autoSummaryEnabled" type="checkbox" />
-          <span><Sparkles :size="14" /><b>AIによる自動概要作成</b></span>
-          <small>{{ autoSummaryEnabled ? '有効' : '無効' }}</small>
-        </label>
+        <div class="summary-setting">
+          <label class="summary-setting-toggle">
+            <input v-model="autoSummaryEnabled" type="checkbox" />
+            <span><Sparkles :size="14" /><b>AIによる概要作成</b></span>
+            <small>{{ autoSummaryEnabled ? '有効' : '無効' }}</small>
+          </label>
+          <button type="button" class="summary-generate-button" :disabled="summaryBusy" @click="generateSummary">{{ summaryBusy ? '生成中…' : '本文から概要を作成' }}</button>
+          <small v-if="summaryError" class="summary-generation-error" role="alert">{{ summaryError }}</small>
+        </div>
         <label class="field-label" for="article-category">カテゴリ</label>
         <select id="article-category" v-model="category" class="sidebar-select"><option>テクノロジー</option><option>プログラミング</option><option>デザイン</option><option>AI</option><option>お知らせ</option></select>
         <label class="field-label" for="article-tags">タグ <small>カンマ区切り</small></label>

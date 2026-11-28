@@ -38,7 +38,7 @@
 
 Supabaseが接続されていない環境ではデモモードで動作し、アカウント、記事、閲覧履歴などのデータはそのブラウザー内に保存されます。別の端末やブラウザーとは共有されません。デモモードのデータを残したい場合は、同じブラウザーをお使いください。
 
-Supabase接続時は、アカウント認証、記事と画像の保存を利用できます。一方、コメントはブラウザー内への保存で、いいね・フォロー・記事の保存・クイズの回答は現在デモ用の操作です。これらの操作は他の利用者との共有や、次回アクセス時の復元を保証しません。また、記事の要約と用語辞典は現在サンプル表示で、外部AIによる生成ではありません。
+Supabase接続時は、メールアドレスとパスワード、Google、GitHub、Discordによる認証を利用できます。コメントはブラウザー内への保存で、いいね・フォロー・記事の保存・クイズの回答は現在デモ用の操作です。これらの操作は他の利用者との共有や、次回アクセス時の復元を保証しません。
 
 ## 運営・開発者向け
 
@@ -49,11 +49,27 @@ npm install
 npm run dev
 ```
 
-Supabaseを使用する場合は、`.env.example`を参考に`.env.local`へ設定します。
+### Supabaseとソーシャルログイン
 
-```env
-VITE_SUPABASE_URL=https://YOUR_PROJECT.supabase.co
-VITE_SUPABASE_ANON_KEY=YOUR_SUPABASE_ANON_KEY
-```
+1. Supabaseプロジェクトを作成し、Project URLとPublishable/Anon keyをGitHubリポジトリのActions secretsに登録します: `VITE_SUPABASE_URL`、`VITE_SUPABASE_ANON_KEY`。
+2. SupabaseのAuthentication設定でSite URLを本番ドメインにし、Redirect URLsに`https://YOUR_DOMAIN/auth`と`http://localhost:5173/auth`を登録します。
+3. Authentication > Sign In / ProvidersでGoogle、GitHub、Discordを有効にし、各サービスの開発者コンソールでOAuthアプリを作成します。OAuthのCallback URLにはSupabaseが表示するURLを設定します。
+4. ローカル開発では`.env.example`を`.env.local`にコピーし、Supabaseの2つの値を設定します。
 
-Supabase DashboardのSQL Editorで`supabase/migrations/202611050001_initial_schema.sql`を実行してください。フロントエンドにはAnon Keyのみを設定し、Service Role Keyは設定しないでください。
+退会処理用の`SUPABASE_URL`と`SUPABASE_ANON_KEY`はCloudflare PagesのFunctions変数に設定し、`SUPABASE_SERVICE_ROLE_KEY`はFunctions secretとして登録してください。Service Role Keyをフロントエンドや`.env.local`へ設定しないでください。
+
+### Vercel AI Gateway
+
+Vercel AI GatewayでAPI keyを作成し、Cloudflare Pages project `nuye`のsecret `VERCEL_AI_GATEWAY_API_KEY`として登録します。AI概要の生成はCloudflare Function経由で`openai/gpt-5-nano`を呼び出すため、Gateway keyはブラウザーへ公開されません。AI機能にはSupabaseへのログインも必要です。
+
+ローカルでCloudflare Functionsを含めて確認する場合は、`.dev.vars.example`を`.dev.vars`にコピーして値を設定し、`npm run build`の後に`npx wrangler pages dev dist`を実行します。
+
+### Cloudflare Pagesと独自ドメイン
+
+1. Cloudflare DashboardのDomain Registrationで希望のドメインを購入します。ドメインの購入・更新にはCloudflareアカウントと支払い設定が必要です。
+2. Cloudflare PagesにDirect Upload project `nuye`を作成します。
+3. GitHubリポジトリのActions secretsに`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`、`VITE_SUPABASE_URL`、`VITE_SUPABASE_ANON_KEY`を登録します。API TokenにはCloudflare Pagesの編集権限を付与してください。
+4. Cloudflare PagesのFunctions variablesに`SUPABASE_URL`、`SUPABASE_ANON_KEY`を、Functions secretsに`SUPABASE_SERVICE_ROLE_KEY`、`VERCEL_AI_GATEWAY_API_KEY`を設定します。
+5. `main`へpushするとGitHub ActionsからCloudflare Pagesへデプロイされます。Cloudflare PagesのCustom domainsで購入したドメインをprojectに追加し、画面の案内に従って関連付けます。
+
+キーやトークンはサンプルファイルでは空欄です。`.env.local`と`.dev.vars`はGitへコミットしないでください。

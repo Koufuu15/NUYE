@@ -1,0 +1,25 @@
+import { supabase } from './supabase';
+
+export async function generateArticleSummary(content) {
+    if (!supabase)
+        throw new Error('AI概要の生成にはSupabaseの設定とログインが必要です。');
+    const { data: { session }, error } = await supabase.auth.getSession();
+    if (error)
+        throw error;
+    if (!session)
+        throw new Error('AI概要を生成するにはログインしてください。');
+    const response = await fetch('/api/generate-summary', {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${session.access_token}`,
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ content }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok)
+        throw new Error(result.error || 'AI概要を生成できませんでした。');
+    if (typeof result.summary !== 'string' || !result.summary.trim())
+        throw new Error('AIから有効な概要が返されませんでした。');
+    return result.summary.trim();
+}

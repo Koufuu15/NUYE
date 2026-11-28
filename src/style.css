@@ -916,6 +916,32 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   color: #96877b;
   font-size: 10px;
 }
+.account-settings > p {
+  margin: 0;
+  color: #776d64;
+  font-size: 11px;
+}
+.account-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.account-delete-button {
+  padding: 8px 0;
+  border: 0;
+  background: none;
+  color: #a24936;
+  font-size: 10px;
+  cursor: pointer;
+}
+.account-settings-actions button:disabled {
+  opacity: .6;
+  cursor: wait;
+}
+.account-settings > .form-error {
+  color: #a24936;
+}
 .personal-glossary-list, .personal-history-list {
   margin: 0;
   padding: 0;
@@ -1587,6 +1613,33 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   cursor: wait;
   transform: none;
 }
+.social-auth {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 20px;
+}
+.social-auth > span {
+  grid-column: 1 / -1;
+  margin-bottom: 2px;
+  color: #9c948c;
+  font-size: 9px;
+  text-align: center;
+}
+.social-auth button {
+  min-height: 38px;
+  padding: 6px;
+  border: 1px solid #e6e0d8;
+  border-radius: 5px;
+  background: #fffdfa;
+  color: #5e5852;
+  font-size: 9px;
+  cursor: pointer;
+}
+.social-auth button:disabled {
+  opacity: .6;
+  cursor: wait;
+}
 .auth-switch {
   display: flex;
   justify-content: center;
@@ -1777,21 +1830,24 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   font-weight: 400;
 }
 .summary-setting {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: block;
   margin: 15px 0 18px;
   padding: 10px;
   border-radius: 6px;
   background: #f7f2eb;
   color: #8d7667;
   font-size: 9px;
+}
+.summary-setting-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   cursor: pointer;
 }
-.summary-setting > input {
+.summary-setting-toggle > input {
   accent-color: #b96c50;
 }
-.summary-setting > span {
+.summary-setting-toggle > span {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1802,6 +1858,27 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 }
 .summary-setting small {
   color: #9c8979;
+}
+.summary-generate-button {
+  width: 100%;
+  margin-top: 9px;
+  padding: 7px 8px;
+  border: 1px solid #e8d9ca;
+  border-radius: 5px;
+  background: #fffdfa;
+  color: #8d5f48;
+  font-size: 9px;
+  cursor: pointer;
+}
+.summary-generate-button:disabled {
+  opacity: .6;
+  cursor: wait;
+}
+.summary-generation-error {
+  display: block;
+  margin-top: 7px;
+  color: #a24936 !important;
+  line-height: 1.5;
 }
 .title-input, .sidebar-textarea, .sidebar-input, .sidebar-select {
   width: 100%;

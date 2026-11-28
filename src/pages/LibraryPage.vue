@@ -1,15 +1,18 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
-import { useRoute } from 'vue-router';
-import { getCurrentUser, listArticles } from '../lib/articles';
+import { useRoute, useRouter } from 'vue-router';
+import { deleteAccount, getCurrentUser, listArticles, signOut } from '../lib/articles';
 import { getRecentArticles, getSavedGlossaryTerms, toggleSavedGlossaryTerm } from '../lib/userLibrary';
 const route = useRoute();
+const router = useRouter();
 const articles = ref([]);
 const user = ref(null);
 const recentArticles = ref([]);
 const savedGlossaryTerms = ref([]);
 const libraryError = ref('');
 const loading = ref(true);
+const accountBusy = ref(false);
+const accountError = ref('');
 const query = computed(() => String(route.query.q ?? ''));
 const isTemplates = computed(() => route.path === '/templates');
 const isMe = computed(() => route.path === '/me');
@@ -23,8 +26,20 @@ const filtered = computed(() => {
 });
 onMounted(async () => {
     try {
-        ;
-        [articles.value, user.value] = await Promise.all([listArticles(true), getCurrentUser()]);
+        const [articleResult, currentUser] = await Promise.all([
+            listArticles(true).then((data) => ({ data }), (error) => ({ error })),
+            getCurrentUser(),
+        ]);
+        user.value = currentUser;
+        if (articleResult.error) {
+            libraryError.value = articleResult.error instanceof Error
+                ? articleResult.error.message
+                : '記事を読み込めませんでした。';
+            console.error('記事を読み込めませんでした。', articleResult.error);
+        }
+        else {
+            articles.value = articleResult.data;
+        }
         if (isMe.value) {
             recentArticles.value = getRecentArticles();
             savedGlossaryTerms.value = getSavedGlossaryTerms();
@@ -45,6 +60,36 @@ function toggleGlossaryTerm(term) {
     catch (error) {
         libraryError.value = error instanceof Error ? error.message : '用語の保存状態を更新できませんでした。';
         console.error('用語の保存状態を更新できませんでした。', error);
+    }
+}
+async function logout() {
+    accountBusy.value = true;
+    accountError.value = '';
+    try {
+        await signOut();
+        await router.push('/auth');
+    }
+    catch (error) {
+        accountError.value = error instanceof Error ? error.message : 'ログアウトできませんでした。';
+    }
+    finally {
+        accountBusy.value = false;
+    }
+}
+async function leaveAccount() {
+    if (!window.confirm('アカウントを完全に削除します。この操作は取り消せません。続行しますか？'))
+        return;
+    accountBusy.value = true;
+    accountError.value = '';
+    try {
+        await deleteAccount();
+        await router.replace('/');
+    }
+    catch (error) {
+        accountError.value = error instanceof Error ? error.message : '退会処理に失敗しました。';
+    }
+    finally {
+        accountBusy.value = false;
     }
 }
 </script>
@@ -86,6 +131,15 @@ function toggleGlossaryTerm(term) {
           </li>
         </ul>
         <p v-else class="personal-library-empty">記事を読むと、ここに履歴が表示されます。</p>
+      </section>
+      <section class="personal-library-section account-settings">
+        <div class="personal-library-heading"><h2>アカウント</h2></div>
+        <p v-if="user">{{ user.email }}</p>
+        <div class="account-settings-actions">
+          <button type="button" class="button button-secondary" :disabled="accountBusy || !user" @click="logout">ログアウト</button>
+          <button type="button" class="account-delete-button" :disabled="accountBusy || !user" @click="leaveAccount">退会してアカウントを削除</button>
+        </div>
+        <p v-if="accountError" class="form-error" role="alert">{{ accountError }}</p>
       </section>
     </div>
   </section>
