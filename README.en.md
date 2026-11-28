@@ -58,6 +58,18 @@ npm run dev
 
 Set `SUPABASE_URL` and `SUPABASE_ANON_KEY` as Cloudflare Pages Functions variables. Set `SUPABASE_SERVICE_ROLE_KEY` as a Functions secret for account deletion. Never put the Service Role Key in frontend code or `.env.local`.
 
+### Database migrations and staging/production
+
+The database schema, Storage bucket, and RLS policies are managed in [`supabase/migrations/`](./supabase/migrations/). Add a migration for every schema change instead of editing hosted databases manually.
+
+1. Create separate Supabase projects for staging and production. Keep their project refs and database passwords separate.
+2. For local testing, install the Supabase CLI and Docker Desktop, then run `supabase start` and `supabase db reset`. Copy the local API URL and Anon key from `supabase status` into `.env.local`. To test OAuth locally, copy [`supabase/.env.example`](./supabase/.env.example) to `supabase/.env.local`, enable the provider in `config.toml`, and fill in its client ID and secret.
+3. Create GitHub Environments named `staging` and `production`. In each environment, add the `SUPABASE_PROJECT_REF` variable and `SUPABASE_ACCESS_TOKEN` and `SUPABASE_DB_PASSWORD` secrets, pointing each environment at its own Supabase project.
+4. Migration changes pushed to `develop` are applied to staging; changes merged to `main` are applied to production. Add required reviewers to the production environment if desired, and promote the same migration to `main` only after staging validation.
+5. Create new SQL files with `supabase migration new <description>` and commit them to Git. Do not edit migrations that have already been applied; create a follow-up migration instead.
+
+Configure production email confirmation/SMTP and Google, GitHub, and Discord providers in each Supabase Dashboard. Keep OAuth client secrets out of Git.
+
 ### Vercel AI Gateway
 
 Create a Vercel AI Gateway API key and add it as the `VERCEL_AI_GATEWAY_API_KEY` secret to the Cloudflare Pages project `nuye`. The summary endpoint calls `openai/gpt-5-nano` through a Cloudflare Function, keeping the key out of the browser. Users must be signed in to generate a summary.

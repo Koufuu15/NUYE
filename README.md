@@ -58,6 +58,18 @@ npm run dev
 
 退会処理用の`SUPABASE_URL`と`SUPABASE_ANON_KEY`はCloudflare PagesのFunctions変数に設定し、`SUPABASE_SERVICE_ROLE_KEY`はFunctions secretとして登録してください。Service Role Keyをフロントエンドや`.env.local`へ設定しないでください。
 
+### DB migrationと検証／本番環境
+
+DBスキーマとStorage bucket・RLS policyは[`supabase/migrations/`](./supabase/migrations/)で管理します。SQL Editorで手作業の変更を加えず、変更ごとにmigrationを追加してください。
+
+1. Supabaseで検証用と本番用のプロジェクトを別々に作成します。プロジェクトrefとDB passwordを混ぜないでください。
+2. ローカル検証にはSupabase CLIとDocker Desktopを用意して、`supabase start`、`supabase db reset`を実行します。`supabase status`に表示されるAPI URLとAnon keyを`.env.local`に設定します。OAuthをローカルでも試す場合は、[`supabase/.env.example`](./supabase/.env.example)を`supabase/.env.local`へコピーし、必要なProviderの設定で`enabled = true`にしてClient ID／Secretを入力します。
+3. GitHubに`staging`と`production`のEnvironmentsを作成します。それぞれにVariable `SUPABASE_PROJECT_REF`と、Secrets `SUPABASE_ACCESS_TOKEN`・`SUPABASE_DB_PASSWORD`を設定してください。参照先はEnvironmentsごとに別のSupabase projectにします。
+4. `develop`ブランチへのmigration変更は検証DBに、`main`への変更は本番DBに自動適用されます。本番Environmentには必要に応じて承認者を設定してください。検証後に同じmigrationを`main`へマージします。
+5. 新しい変更は`supabase migration new <説明>`でファイルを作成し、SQLと一緒にGitへコミットします。migrationは適用済み環境で編集せず、後続migrationで変更してください。
+
+本番のメール確認・SMTPとGoogle／GitHub／Discord Provider設定は、検証・本番それぞれのSupabase Dashboardで設定します。OAuth ProviderのClient SecretはGitへ登録せず、Supabase側で管理してください。
+
 ### Vercel AI Gateway
 
 Vercel AI GatewayでAPI keyを作成し、Cloudflare Pages project `nuye`のsecret `VERCEL_AI_GATEWAY_API_KEY`として登録します。AI概要の生成はCloudflare Function経由で`openai/gpt-5-nano`を呼び出すため、Gateway keyはブラウザーへ公開されません。AI機能にはSupabaseへのログインも必要です。
