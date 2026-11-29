@@ -19,7 +19,9 @@
     "@tiptap/pm": "^2.11.5",
     "@tiptap/starter-kit": "^2.11.5",
     "@tiptap/vue-3": "^2.11.5",
+    "ai": "^7.0.184",
     "lucide-vue-next": "^0.468.0",
+    "ollama-ai-provider-v2": "^4.1.0",
     "vue": "^3.5.13",
     "vue-router": "^4.5.0"
   },

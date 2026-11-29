@@ -54,9 +54,9 @@ npm run dev
 1. Supabaseプロジェクトを作成し、Project URLとPublishable/Anon keyをGitHubリポジトリのActions secretsに登録します: `VITE_SUPABASE_URL`、`VITE_SUPABASE_ANON_KEY`。
 2. SupabaseのAuthentication設定でSite URLを本番ドメインにし、Redirect URLsに`https://YOUR_DOMAIN/auth`と`http://localhost:5173/auth`を登録します。
 3. Authentication > Sign In / ProvidersでGoogle、GitHub、Discordを有効にし、各サービスの開発者コンソールでOAuthアプリを作成します。OAuthのCallback URLにはSupabaseが表示するURLを設定します。
-4. ローカル開発では`.env.example`を`.env.local`にコピーし、Supabaseの2つの値を設定します。
+4. ローカル開発では`supabase start`後、`.env.example`を`.env.local`に、`.dev.vars.example`を`.dev.vars`にコピーします。`.env.local`にはローカルSupabaseのURLとAnon key、`.dev.vars`には同じローカルSupabaseのURL・Anon key・Service Role Keyを設定します。本番・検証用Supabaseの値はローカルファイルへ設定しないでください。
 
-退会処理用の`SUPABASE_URL`と`SUPABASE_ANON_KEY`はCloudflare PagesのFunctions変数に設定し、`SUPABASE_SERVICE_ROLE_KEY`はFunctions secretとして登録してください。Service Role Keyをフロントエンドや`.env.local`へ設定しないでください。
+Cloudflare Pagesにはローカルとは別のSupabase projectの`VITE_SUPABASE_URL`と`VITE_SUPABASE_ANON_KEY`をGitHub Actions secretsへ設定し、Functions variablesにもそのprojectの`SUPABASE_URL`と`SUPABASE_ANON_KEY`を登録してください。`SUPABASE_SERVICE_ROLE_KEY`はFunctions secretとして登録します。Service Role Keyをフロントエンドや`.env.local`へ設定しないでください。
 
 ### DB migrationと検証／本番環境
 
@@ -70,11 +70,13 @@ DBスキーマとStorage bucket・RLS policyは[`supabase/migrations/`](./supaba
 
 本番のメール確認・SMTPとGoogle／GitHub／Discord Provider設定は、検証・本番それぞれのSupabase Dashboardで設定します。OAuth ProviderのClient SecretはGitへ登録せず、Supabase側で管理してください。
 
-### Vercel AI Gateway
+### AIプロバイダー
 
-Vercel AI GatewayでAPI keyを作成し、Cloudflare Pages project `nuye`のsecret `VERCEL_AI_GATEWAY_API_KEY`として登録します。AI概要の生成はCloudflare Function経由で`openai/gpt-5-nano`を呼び出すため、Gateway keyはブラウザーへ公開されません。AI機能にはSupabaseへのログインも必要です。
+AI概要生成はVercel AI SDKで統一しています。ローカルではOllamaの`qwen3.5:4b`、Cloudflare PagesではVercel AI Gatewayの`openai/gpt-5-nano`を使います。ローカルで試す場合はOllamaを起動して`ollama pull qwen3.5:4b`を実行し、`.dev.vars.example`を`.dev.vars`へコピーします。`.dev.vars`の`AI_PROVIDER=ollama`、`OLLAMA_BASE_URL`、`OLLAMA_MODEL`を使います。
 
-ローカルでCloudflare Functionsを含めて確認する場合は、`.dev.vars.example`を`.dev.vars`にコピーして値を設定し、`npm run build`の後に`npx wrangler pages dev dist`を実行します。
+Cloudflare PagesのFunctions variablesには`AI_PROVIDER=gateway`を、Functions secretには`VERCEL_AI_GATEWAY_API_KEY`を登録してください。Gateway keyはブラウザーへ公開されません。AI機能にはSupabaseへのログインも必要です。
+
+Cloudflare Functionsをローカルで確認する場合は`npm run build`の後に`npx wrangler pages dev dist`を実行します。`.dev.vars`はローカルFunctions用で、Cloudflare Pagesの設定には使われません。
 
 ### Cloudflare Pagesと独自ドメイン
 
