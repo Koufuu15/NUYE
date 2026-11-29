@@ -4292,3 +4292,114 @@ textarea.canvas-item-editor::placeholder {
     padding: 31px 22px 25px;
   }
 }
+
+.suggestion-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(58, 52, 48, 0.28);
+}
+.suggestion-modal {
+  position: relative;
+  width: min(720px, calc(100vw - 40px));
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+  padding: 28px;
+  border: 1px solid #e5ddd4;
+  border-radius: 12px;
+  background: #fffdfa;
+  box-shadow: 0 18px 50px rgba(58, 52, 48, 0.18);
+  color: #3a3430;
+}
+.suggestion-modal h2 {
+  margin: 8px 0 18px;
+  font-family: Georgia, serif;
+  font-size: 24px;
+}
+.suggestion-loading {
+  min-height: 180px;
+  display: grid;
+  place-items: center;
+  gap: 12px;
+  color: #9a624f;
+}
+.suggestion-error {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fff1ed;
+  color: #9c4e3d;
+  font-size: 12px;
+}
+.suggestion-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+.suggestion-grid section,
+.suggestion-uncertain {
+  padding: 14px;
+  border: 1px solid #eee7df;
+  border-radius: 8px;
+  background: #fdfbf7;
+}
+.suggestion-grid b,
+.suggestion-uncertain b {
+  display: block;
+  margin: 8px 0 4px;
+  color: #8c5c49;
+  font-size: 11px;
+}
+.suggestion-grid b:first-child {
+  margin-top: 0;
+}
+.suggestion-grid p,
+.suggestion-uncertain p {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.suggestion-grid ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.suggestion-uncertain {
+  margin-top: 12px;
+  border-color: #ecdcb5;
+  background: #fffaf0;
+}
+.suggestion-preview {
+  min-height: 100px;
+  margin-top: 12px;
+  padding: 16px;
+  border: 1px dashed #d8cfc4;
+  border-radius: 8px;
+  background: #fff;
+}
+.suggestion-preview > span {
+  display: block;
+  margin-bottom: 10px;
+  color: #91877d;
+  font-size: 10px;
+  font-weight: 700;
+}
+.suggestion-preview-node {
+  display: inline-block;
+  margin: 5px;
+  padding: 9px 12px;
+  border: 1.5px solid #a96c55;
+  border-radius: 999px;
+  background: rgba(198, 111, 81, 0.06);
+  font-size: 11px;
+}
+.suggestion-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}

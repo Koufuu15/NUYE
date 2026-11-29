@@ -23,3 +23,25 @@ export async function generateArticleSummary(content) {
         throw new Error('AIから有効な概要が返されませんでした。');
     return result.summary.trim();
 }
+
+export async function generateDiagramSuggestion(sceneGraph, revision) {
+    if (!supabase)
+        throw new Error('図解分析にはSupabaseの設定とログインが必要です。');
+    const { data: { session }, error } = await supabase.auth.getSession();
+    if (error)
+        throw error;
+    if (!session)
+        throw new Error('図解分析を実行するにはログインしてください。');
+    const response = await fetch('/api/generate-diagram', {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${session.access_token}`,
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ sceneGraph, revision }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok)
+        throw new Error(result.error || '図解の提案を生成できませんでした。');
+    return result;
+}

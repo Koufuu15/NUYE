@@ -31,7 +31,8 @@ import {
     Check,
 } from 'lucide-vue-next';
 import { getArticle, getCurrentUser, saveArticle, slugify, uploadArticleImage } from '../lib/articles';
-import { generateArticleSummary } from '../lib/ai';
+import { generateArticleSummary, generateDiagramSuggestion } from '../lib/ai';
+import { refineCanvasDrawing, restoreCanvasDrawing, buildSceneGraph, refinementDefaults } from '../lib/handwriting';
 import { markdownToHtml } from '../lib/markdown';
 import {
   DraggableTableView,
@@ -65,6 +66,15 @@ const ready = ref(false);
 const fileInput = ref();
 const coverInput = ref();
 const canvasItems = ref([]);
+const canvasUndoStack = ref([]);
+const canvasRedoStack = ref([]);
+const suggestion = ref(null);
+const suggestionBusy = ref(false);
+const suggestionError = ref('');
+const suggestionSourceRevision = ref('');
+const canvasRevision = ref(1);
+const analysisCache = new Map();
+let analysisRequestId = 0;
 const canvasSurface = ref();
 const paperSheet = ref();
 const paperScale = ref(1);
@@ -127,6 +137,7 @@ function clamp(value, min, max) {
     return Math.min(Math.max(value, min), max);
 }
 function addCanvasItem(type, shape) {
+    pushCanvasHistory();
     const next = createCanvasItem(type, { shape });
     canvasItems.value.push(next);
     activeCanvasItemId.value = next.id;
@@ -176,11 +187,146 @@ function handlePointerMove(event) {
     item.y = nextY;
 }
 function stopPointerDrag(event) {
-    if (dragState.value || resizeState.value)
+    if (dragState.value || resizeState.value || activeDrawingId.value)
+        canvasRevision.value += 1;
+    if (dragState.value || resizeState.value) {
         scheduleSave();
+    }
     dragState.value = null;
     resizeState.value = null;
     activeDrawingId.value = null;
+}
+function snapshotCanvas() {
+    return JSON.parse(JSON.stringify({
+        items: canvasItems.value,
+        body: bodyCanvasPosition.value,
+    }));
+}
+function pushCanvasHistory() {
+    canvasUndoStack.value.push(snapshotCanvas());
+    if (canvasUndoStack.value.length > 50)
+        canvasUndoStack.value.shift();
+    canvasRedoStack.value = [];
+}
+function restoreCanvasSnapshot(snapshot) {
+    if (!snapshot) return;
+    canvasItems.value = snapshot.items.map((item, index) => ({ ...item, zIndex: item.zIndex ?? index + 1 }));
+    bodyCanvasPosition.value = { ...snapshot.body };
+    canvasRevision.value += 1;
+    scheduleSave();
+}
+function undoCanvasChange() {
+    const snapshot = canvasUndoStack.value.pop();
+    if (!snapshot) return;
+    canvasRedoStack.value.push(snapshotCanvas());
+    restoreCanvasSnapshot(snapshot);
+}
+function redoCanvasChange() {
+    const snapshot = canvasRedoStack.value.pop();
+    if (!snapshot) return;
+    canvasUndoStack.value.push(snapshotCanvas());
+    restoreCanvasSnapshot(snapshot);
+}
+function refineHandwriting() {
+    pushCanvasHistory();
+    let refinedCount = 0;
+    for (const item of canvasItems.value) {
+        if (item.type === 'drawing') {
+            refineCanvasDrawing(item, refinementDefaults);
+            refinedCount += 1;
+        }
+    }
+    canvasRevision.value += 1;
+    scheduleSave();
+    saveMessage.value = refinedCount
+        ? '手書きを自然に整形しました'
+        : '整形する手書きをキャンバスに追加してください';
+}
+function restoreHandwriting() {
+    pushCanvasHistory();
+    for (const item of canvasItems.value) {
+        if (item.type === 'drawing')
+            restoreCanvasDrawing(item);
+    }
+    canvasRevision.value += 1;
+    scheduleSave();
+}
+async function analyzeCanvas() {
+    if (suggestionBusy.value) return;
+    const requestId = ++analysisRequestId;
+    const revision = canvasRevision.value;
+    const cached = analysisCache.get(revision);
+    if (cached) {
+        suggestion.value = cached;
+        suggestionSourceRevision.value = String(revision);
+        return;
+    }
+    suggestionBusy.value = true;
+    suggestionError.value = '';
+    suggestion.value = null;
+    suggestionSourceRevision.value = String(revision);
+    try {
+        const sceneGraph = buildSceneGraph(canvasItems.value);
+        const result = await generateDiagramSuggestion(sceneGraph, revision);
+        if (requestId !== analysisRequestId) return;
+        if (revision !== canvasRevision.value) {
+            suggestionError.value = '分析中にメモが編集されたため、古い提案は破棄しました。もう一度分析してください。';
+            return;
+        }
+        const normalized = {
+            id: crypto.randomUUID(),
+            sourceRevision: String(revision),
+            ...result,
+            relationships: result.relationships ?? [],
+            benefits: result.benefits ?? [],
+            uncertainties: result.uncertainties ?? [],
+            operations: result.operations ?? [],
+            requiresConfirmation: result.requiresConfirmation !== false,
+        };
+        analysisCache.set(revision, normalized);
+        suggestion.value = normalized;
+    } catch (error) {
+        if (requestId === analysisRequestId)
+            suggestionError.value = error instanceof Error ? error.message : '図解を分析できませんでした。';
+    } finally {
+        if (requestId === analysisRequestId)
+            suggestionBusy.value = false;
+    }
+}
+function cancelSuggestion() {
+    analysisRequestId += 1;
+    suggestionBusy.value = false;
+    suggestion.value = null;
+    suggestionError.value = '';
+}
+function applySuggestion() {
+    if (!suggestion.value || suggestion.value.sourceRevision !== String(canvasRevision.value))
+        return;
+    pushCanvasHistory();
+    for (const operation of suggestion.value.operations ?? []) {
+        if (operation.type === 'moveShape') {
+            const item = canvasItems.value.find((entry) => entry.id === operation.id);
+            if (item && operation.position) {
+                item.x = Math.max(0, Math.min(730 - item.w, Number(operation.position.x)));
+                item.y = Math.max(0, Math.min(2000 - item.h, Number(operation.position.y)));
+            }
+        }
+        if (operation.type === 'addShape' && operation.position) {
+            const shape = createCanvasItem('shape', {
+                shape: operation.shapeType || 'rectangle',
+                x: Math.max(0, Math.min(650, Number(operation.position.x))),
+                y: Math.max(0, Math.min(1900, Number(operation.position.y))),
+            });
+            shape.content = operation.label || '';
+            canvasItems.value.push(shape);
+        }
+        if (operation.type === 'removeShape') {
+            canvasItems.value = canvasItems.value.filter((entry) => entry.id !== operation.id);
+        }
+    }
+    suggestion.value = null;
+    canvasRevision.value += 1;
+    scheduleSave();
 }
 function handleCanvasOutsidePointerDown(event) {
     const target = event.target;
@@ -212,6 +358,7 @@ function startCanvasDrag(item, event) {
     const rect = canvasSurface.value?.getBoundingClientRect();
     if (!rect)
         return;
+    pushCanvasHistory();
     activeCanvasItemId.value = item.id;
     dragState.value = {
         id: item.id,
@@ -223,6 +370,7 @@ function startCanvasDrag(item, event) {
 function startBodyCanvasDrag(event) {
     event.preventDefault();
     event.stopPropagation();
+    pushCanvasHistory();
     activeCanvasItemId.value = bodyCanvasId;
     activeCanvasTextEditor.value = null;
     const rect = canvasSurface.value?.getBoundingClientRect();
@@ -237,6 +385,7 @@ function startBodyCanvasDrag(event) {
 function startCanvasResize(item, corner, event) {
     event.preventDefault();
     event.stopPropagation();
+    pushCanvasHistory();
     activeCanvasItemId.value = item.id;
     resizeState.value = {
         id: item.id,
@@ -252,6 +401,7 @@ function startCanvasResize(item, corner, event) {
 function startBodyCanvasResize(corner, event) {
     event.preventDefault();
     event.stopPropagation();
+    pushCanvasHistory();
     activeCanvasItemId.value = bodyCanvasId;
     resizeState.value = {
         id: bodyCanvasId,
@@ -335,6 +485,7 @@ function updateCanvasTableMenu(item, currentEditor) {
         updateTableMenu(currentEditor);
 }
 function deleteCanvasItem(item) {
+    pushCanvasHistory();
     canvasItems.value = canvasItems.value.filter((entry) => entry.id !== item.id);
     if (item.questionId)
         quizQuestions.value = quizQuestions.value.filter((question) => question.id !== item.questionId);
@@ -421,14 +572,19 @@ function getDrawingPoint(svg, event) {
     return {
         x: clamp((event.clientX - rect.left) / rect.width * 240, 0, 240),
         y: clamp((event.clientY - rect.top) / rect.height * 120, 0, 120),
+        pressure: typeof event.pressure === 'number' && event.pressure > 0 ? event.pressure : 0.5,
+        timestamp: typeof event.timeStamp === 'number' ? event.timeStamp : Date.now(),
     };
 }
 function startDrawing(item, event) {
     const svg = event.currentTarget;
+    pushCanvasHistory();
     const point = getDrawingPoint(svg, event);
     item.strokes ??= [];
     item.strokes.push([point]);
     activeDrawingId.value = item.id;
+    canvasRevision.value += 1;
+    scheduleSave();
     event.preventDefault();
 }
 function getCanvasTitle() {
@@ -511,8 +667,10 @@ const editor = useEditor({
         currentEditor.view.dom.classList.toggle('is-empty', currentEditor.isEmpty);
         if (activeCanvasItemId.value === bodyCanvasId)
             updateTableMenu(currentEditor);
-        if (ready.value)
+        if (ready.value) {
             scheduleSave();
+            canvasRevision.value += 1;
+        }
     },
 });
 const formattingEditor = computed(() => activeCanvasTextEditor.value ?? editor.value);
@@ -611,12 +769,22 @@ onMounted(async () => {
     ready.value = true;
 });
 watch([title, summary, category, tagsInput, cover, autoSummaryEnabled], () => {
-    if (ready.value)
+    if (ready.value) {
         scheduleSave();
+        canvasRevision.value += 1;
+    }
 });
 watch(canvasItems, () => {
-    if (ready.value)
+    if (ready.value) {
         scheduleSave();
+        canvasRevision.value += 1;
+    }
+}, { deep: true });
+watch(bodyCanvasPosition, () => {
+    if (ready.value) {
+        scheduleSave();
+        canvasRevision.value += 1;
+    }
 }, { deep: true });
 watch(quizQuestions, () => {
     if (ready.value)
@@ -746,6 +914,7 @@ function insertSpeechBubble() {
     formattingEditor.value?.chain().focus().insertContent('<blockquote data-kind="speech"><p>💬 ここに吹き出しの内容を書いてください。</p></blockquote><p></p>').run();
 }
 function addTable() {
+    pushCanvasHistory();
     const item = createCanvasItem('table');
     item.richContent = {
         type: 'doc',
@@ -877,6 +1046,12 @@ onBeforeUnmount(() => {
             <button @click="addCanvasItem('drawing')"><Plus :size="13" />手書き</button>
             <button @click="addCanvasItem('quote')">吹き出し</button>
             <button title="独立した表を追加" @mousedown.prevent @click="addTable"><Table2 :size="13" />表</button>
+            <span class="toolbar-separator"></span>
+            <button title="キャンバスの元に戻す" :disabled="!canvasUndoStack.length" @click="undoCanvasChange"><Undo2 :size="13" />戻す</button>
+            <button title="キャンバスのやり直し" :disabled="!canvasRedoStack.length" @click="redoCanvasChange"><Redo2 :size="13" />やり直し</button>
+            <button title="手書き線を自然に整形" @click="refineHandwriting">整形</button>
+            <button title="元の手書きに戻す" @click="restoreHandwriting">元の筆跡</button>
+            <button title="メモ全体を分析して図解を提案" :disabled="suggestionBusy" @click="analyzeCanvas"><Sparkles :size="13" />{{ suggestionBusy ? '分析中…' : 'AIで図解提案' }}</button>
           </div>
           <div class="canvas-scroll">
             <div v-if="!preview" class="paper-sheet-frame" :style="paperFrameStyle">
@@ -1030,6 +1205,55 @@ onBeforeUnmount(() => {
         </div>
         <div class="reader-end"><span>✳</span><p>最後まで読んでいただき、ありがとうございます。</p></div>
       </article>
+    </div>
+
+    <div v-if="suggestionBusy || suggestion || suggestionError" class="suggestion-modal-backdrop" role="dialog" aria-modal="true" aria-label="AI図解提案">
+      <div class="suggestion-modal">
+        <button class="modal-close" aria-label="提案を閉じる" @click="cancelSuggestion"><X :size="18" /></button>
+        <div v-if="suggestionBusy" class="suggestion-loading">
+          <Sparkles :size="22" />
+          <strong>メモの構造を分析しています…</strong>
+          <button type="button" class="button" @click="cancelSuggestion">キャンセル</button>
+        </div>
+        <template v-else>
+          <div v-if="suggestionError" class="suggestion-error" role="alert">{{ suggestionError }}</div>
+          <template v-if="suggestion">
+            <div class="eyebrow"><span class="eyebrow-line"></span>図解提案</div>
+            <h2>{{ suggestion.diagramType === 'causal' ? '因果関係図' : suggestion.diagramType === 'tree' ? 'ツリー図' : suggestion.diagramType === 'flowchart' ? 'フローチャート' : 'グループ化された図解' }}</h2>
+            <div class="suggestion-grid">
+              <section>
+                <b>理解した内容</b>
+                <p>{{ suggestion.summary }}</p>
+                <b>推測した意図</b>
+                <p>{{ suggestion.inferredIntent }}</p>
+              </section>
+              <section>
+                <b>変更理由</b>
+                <p>{{ suggestion.reason }}</p>
+                <b>分かりやすくなる点</b>
+                <ul><li v-for="benefit in suggestion.benefits" :key="benefit">{{ benefit }}</li></ul>
+              </section>
+            </div>
+            <div v-if="suggestion.uncertainties?.length" class="suggestion-uncertain">
+              <b>不確実な解釈</b>
+              <p v-for="uncertainty in suggestion.uncertainties" :key="uncertainty">{{ uncertainty }}</p>
+            </div>
+            <div class="suggestion-preview" aria-label="変更後のプレビュー">
+              <span>変更後のプレビュー</span>
+              <div v-for="(operation, index) in suggestion.operations" :key="index" class="suggestion-preview-node">
+                {{ operation.type === 'addShape' ? (operation.label || operation.shapeType || '図形') : operation.type === 'moveShape' ? '位置を調整' : operation.type === 'removeShape' ? '不要な配置を整理' : '接続を整理' }}
+              </div>
+            </div>
+            <div class="suggestion-actions">
+              <button type="button" class="button" @click="cancelSuggestion">現在のメモを維持</button>
+              <button type="button" class="button button-primary" :disabled="suggestion.sourceRevision !== String(canvasRevision)" @click="applySuggestion">提案を適用</button>
+            </div>
+          </template>
+          <template v-else-if="!suggestionError">
+            <p>提案がありません。</p>
+          </template>
+        </template>
+      </div>
     </div>
 
     <div v-if="publishedUrl" class="publish-modal-backdrop" @click.self="publishedUrl = ''">
