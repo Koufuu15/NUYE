@@ -184,6 +184,27 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   height: 22px;
   font-size: 9px;
 }
+.text-style-control input[type="range"] {
+  width: 64px;
+  accent-color: #b96c50;
+}
+.ink-palette {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 3px;
+}
+.ink-palette button {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid rgba(0,0,0,.15);
+  border-radius: 50%;
+}
+.ink-palette button.selected {
+  outline: 2px solid #c76f51;
+  outline-offset: 2px;
+}
 .site-footer {
   max-width: 1160px;
   border-top: 1px solid var(--line);
@@ -2061,6 +2082,18 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   background: linear-gradient(135deg, rgba(245,232,222,.52), rgba(255,255,255,.8));
   box-shadow: inset 0 0 0 1px rgba(212,181,164,.32);
 }
+.canvas-ink-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.canvas-ink-layer g {
+  fill: currentColor;
+}
 .canvas-surface::before {
   content: '';
   position: absolute;
@@ -2301,7 +2334,8 @@ textarea.canvas-item-editor::placeholder {
   border-radius: 0;
   background: none;
   box-shadow: none;
-  pointer-events: none;
+  pointer-events: auto;
+  touch-action: none;
 }
 .paper-canvas::before {
   display: none;
@@ -3041,13 +3075,26 @@ textarea.canvas-item-editor::placeholder {
   width: 730px;
   min-height: max(830px, var(--paper-content-height, 0px));
   margin: 0;
-  padding: 57px 70px 58px;
+  padding: 0;
   border: 1px solid #e9e5de;
   border-radius: 2px;
   background: #fffdfa;
   box-shadow: 0 4px 20px #3827190a;
   transform: translateX(-50%) scale(var(--paper-scale, 1));
   transform-origin: top center;
+}
+.paper-sheet.preview-sheet {
+  padding: 57px 70px 58px;
+}
+.canvas-background-grid {
+  background-image:
+    linear-gradient(rgba(127,102,88,.1) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(127,102,88,.1) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.canvas-background-dots {
+  background-image: radial-gradient(rgba(127,102,88,.2) 1px, transparent 1px);
+  background-size: 20px 20px;
 }
 .paper-meta {
   display: flex;
@@ -3129,6 +3176,25 @@ textarea.canvas-item-editor::placeholder {
   color: #46413c;
   font-size: 12px;
   line-height: 2.1;
+}
+.paper-canvas.tool-pen, .paper-canvas.tool-highlighter {
+  cursor: crosshair;
+}
+.paper-canvas.tool-eraser, .paper-canvas.tool-object-eraser {
+  cursor: cell;
+}
+.paper-canvas.tool-select {
+  touch-action: pan-x pan-y;
+  cursor: default;
+}
+.paper-canvas[class*="tool-shape-"] {
+  cursor: crosshair;
+}
+.paper-canvas > .canvas-ink-layer {
+  z-index: 10000;
+}
+.canvas-item-drawing .canvas-drawing {
+  pointer-events: none;
 }
 .canvas-body-editor > * + * {
   margin-top: .9em;
@@ -3357,6 +3423,11 @@ textarea.canvas-item-editor::placeholder {
   background: none;
   color: #7e766e;
   font-size: 8px;
+  cursor: pointer;
+}
+.editor-bottom-bar button.selected {
+  color: #a55f47;
+  font-weight: 700;
 }
 .zoom-label {
   min-width: 32px;
@@ -3634,6 +3705,22 @@ textarea.canvas-item-editor::placeholder {
 .reader-canvas-markdown {
   overflow: visible;
 }
+.reader-canvas-full-page {
+  position: relative;
+  inset: auto;
+  width: 730px;
+  max-width: 100%;
+  min-height: 830px;
+  margin: 22px auto 0;
+  border: 1px solid #e9e5de;
+  background: #fffdfa;
+  box-shadow: 0 4px 20px #3827190a;
+}
+.reader-canvas.reader-canvas-full-page {
+  position: relative;
+  inset: auto;
+  pointer-events: none;
+}
 .reader-canvas-markdown > :last-child {
   margin-bottom: 0;
 }
@@ -3699,6 +3786,9 @@ textarea.canvas-item-editor::placeholder {
   z-index: 2;
   overflow: visible;
   pointer-events: none;
+}
+.preview-canvas .canvas-ink-layer {
+  z-index: 0;
 }
 .preview-canvas .reader-canvas-item {
   position: absolute;
@@ -4248,7 +4338,10 @@ textarea.canvas-item-editor::placeholder {
     padding: 12px 9px 22px;
   }
   .paper-sheet {
-    min-height: max(calc(100vh - 380px), var(--paper-content-height, 0px));
+    min-height: max(830px, var(--paper-content-height, 0px));
+    padding: 0;
+  }
+  .paper-sheet.preview-sheet {
     padding: 25px 20px 33px;
   }
   .paper-meta {

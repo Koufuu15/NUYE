@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { useEditor, EditorContent } from '@tiptap/vue-3';
+import { useEditor } from '@tiptap/vue-3';
 import { generateHTML } from '@tiptap/core';
 import logoUrl from '../assets/NUYE_logo.ico';
 import { Blockquote } from '@tiptap/extension-blockquote';
@@ -29,10 +29,18 @@ import {
     Table2,
     X,
     Check,
+    Circle,
+    ClipboardPaste,
+    Copy,
+    Eraser,
+    MousePointer2,
+    Pencil,
+    Scissors,
+    Square,
 } from 'lucide-vue-next';
 import { getArticle, getCurrentUser, saveArticle, slugify, uploadArticleImage } from '../lib/articles';
 import { generateArticleSummary, generateDiagramSuggestion } from '../lib/ai';
-import { refineCanvasDrawing, restoreCanvasDrawing, buildSceneGraph, refinementDefaults } from '../lib/handwriting';
+import { refineCanvasDrawing, refineStroke, restoreCanvasDrawing, buildSceneGraph, refinementDefaults } from '../lib/handwriting';
 import { markdownToHtml } from '../lib/markdown';
 import {
   DraggableTableView,
@@ -44,6 +52,7 @@ import {
 } from '../lib/tableExtensions'
 import { HighlightMark, TextStyleMark, UnderlineMark } from '../lib/textStyle';
 import CanvasTextEditor from '../components/CanvasTextEditor.vue';
+import CanvasInk from '../components/CanvasInk.vue';
 const route = useRoute();
 const router = useRouter();
 const articleId = computed(() => String(route.params.id ?? ''));
@@ -66,8 +75,10 @@ const ready = ref(false);
 const fileInput = ref();
 const coverInput = ref();
 const canvasItems = ref([]);
+const canvasStrokes = ref([]);
 const canvasUndoStack = ref([]);
 const canvasRedoStack = ref([]);
+const canvasClipboard = ref(null);
 const suggestion = ref(null);
 const suggestionBusy = ref(false);
 const suggestionError = ref('');
@@ -77,8 +88,11 @@ const analysisCache = new Map();
 let analysisRequestId = 0;
 const canvasSurface = ref();
 const paperSheet = ref();
+const previewCanvasAnchor = ref();
 const paperScale = ref(1);
 const previewPaperScale = ref(1);
+const zoomFactor = ref(1);
+const zoomLocked = ref(false);
 const previewCanvasOffsetY = ref(0);
 const activeCanvasItemId = ref(null);
 const activeCanvasTextEditor = shallowRef(null);
@@ -91,6 +105,16 @@ const previewQuizResponses = ref({});
 const dragState = ref(null);
 const resizeState = ref(null);
 const activeDrawingId = ref(null);
+const activeTool = ref('pen');
+const penColor = ref('#7f6658');
+const penWidth = ref(3);
+const inkOpacity = ref(1);
+const canvasBackground = ref('#fffdfa');
+const canvasPattern = ref('plain');
+const inkPalette = ['#292724', '#7f6658', '#c76f51', '#3d75a5', '#57906f', '#8d5fa6'];
+const canvasPointerState = ref(null);
+const touchPoints = new Map();
+let pinchGesture = null;
 const highlightColor = ref('#fff176');
 let saveTimer;
 let paperResizeObserver;
@@ -108,11 +132,7 @@ function createCanvasItem(type, overrides = {}) {
         quiz: { w: 300, h: 220, content: '' },
     };
     const base = presets[type];
-    const paperRect = paperSheet.value?.getBoundingClientRect();
-    const contentRect = editor.value?.view.dom.getBoundingClientRect();
-    const defaultY = paperRect && contentRect
-        ? Math.max(260, (contentRect.bottom - paperRect.top) / paperScale.value + 24) + canvasItems.value.length * 22
-        : 260 + canvasItems.value.length * 42;
+    const defaultY = 24 + canvasItems.value.length * 42;
     const defaultZIndex = Math.max(0, ...canvasItems.value.map((item) => item.zIndex ?? 0)) + 1;
     return {
         id: crypto.randomUUID(),
@@ -133,8 +153,55 @@ function createCanvasItem(type, overrides = {}) {
         strokes: overrides.strokes ?? (type === 'drawing' ? [] : undefined),
     };
 }
+function handleEditorKeydown(event) {
+    const target = event.target;
+    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]'))
+        return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        if (event.shiftKey)
+            redoCanvasChange();
+        else
+            undoCanvasChange();
+    }
+    else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') {
+        event.preventDefault();
+        redoCanvasChange();
+    }
+    else if ((event.ctrlKey || event.metaKey) && (event.key === '+' || event.key === '=')) {
+        event.preventDefault();
+        setZoom(zoomFactor.value + 0.1);
+    }
+    else if ((event.ctrlKey || event.metaKey) && event.key === '-') {
+        event.preventDefault();
+        setZoom(zoomFactor.value - 0.1);
+    }
+    else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
+        if (getSelectedCanvasItem()) {
+            event.preventDefault();
+            copySelectedCanvasItem();
+        }
+    }
+    else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'x') {
+        event.preventDefault();
+        cutSelectedCanvasItem();
+    }
+    else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') {
+        event.preventDefault();
+        pasteCanvasItem();
+    }
+    else if (event.key === 'Delete') {
+        deleteSelectedCanvasItem();
+    }
+    else if (event.key === 'Escape') {
+        activeTool.value = 'select';
+    }
+}
 function clamp(value, min, max) {
     return Math.min(Math.max(value, min), max);
+}
+function setZoom(value) {
+    zoomFactor.value = clamp(value, 0.5, 2.5);
 }
 function addCanvasItem(type, shape) {
     pushCanvasHistory();
@@ -144,6 +211,44 @@ function addCanvasItem(type, shape) {
     scheduleSave();
 }
 function handlePointerMove(event) {
+    if (touchPoints.has(event.pointerId))
+        touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pinchGesture && pinchGesture.pointerIds.includes(event.pointerId)) {
+        const [first, second] = pinchGesture.pointerIds.map((id) => touchPoints.get(id));
+        if (first && second) {
+            const distance = Math.hypot(second.x - first.x, second.y - first.y);
+            zoomFactor.value = clamp(pinchGesture.zoom * distance / pinchGesture.distance, 0.5, 2.5);
+            updatePaperScale();
+        }
+        return;
+    }
+    if (canvasPointerState.value?.pointerId === event.pointerId) {
+        const state = canvasPointerState.value;
+        const point = getCanvasPoint(event);
+        if (!point)
+            return;
+        if (state.kind === 'pen' || state.kind === 'highlighter') {
+            const previous = state.stroke.points[state.stroke.points.length - 1];
+            if (Math.hypot(point.x - previous.x, point.y - previous.y) >= 1)
+                state.stroke.points.push(point);
+        }
+        else if (state.kind === 'eraser') {
+            eraseCanvasAt(point, false);
+        }
+        else if (state.kind === 'object-eraser') {
+            eraseCanvasAt(point, true);
+        }
+        else if (state.shape) {
+            const item = canvasItems.value.find((entry) => entry.id === state.itemId);
+            if (item) {
+                item.x = Math.min(state.start.x, point.x);
+                item.y = Math.min(state.start.y, point.y);
+                item.w = Math.max(6, Math.abs(point.x - state.start.x));
+                item.h = Math.max(6, Math.abs(point.y - state.start.y));
+            }
+        }
+        return;
+    }
     if (resizeState.value && canvasSurface.value) {
         const state = resizeState.value;
         const item = state.id === bodyCanvasId ? bodyCanvasPosition.value : canvasItems.value.find((entry) => entry.id === state.id);
@@ -187,6 +292,14 @@ function handlePointerMove(event) {
     item.y = nextY;
 }
 function stopPointerDrag(event) {
+    touchPoints.delete(event.pointerId);
+    if (pinchGesture?.pointerIds.includes(event.pointerId))
+        pinchGesture = null;
+    if (canvasPointerState.value?.pointerId === event.pointerId) {
+        canvasPointerState.value = null;
+        canvasRevision.value += 1;
+        scheduleSave();
+    }
     if (dragState.value || resizeState.value || activeDrawingId.value)
         canvasRevision.value += 1;
     if (dragState.value || resizeState.value) {
@@ -200,6 +313,7 @@ function snapshotCanvas() {
     return JSON.parse(JSON.stringify({
         items: canvasItems.value,
         body: bodyCanvasPosition.value,
+        strokes: canvasStrokes.value,
     }));
 }
 function pushCanvasHistory() {
@@ -211,7 +325,8 @@ function pushCanvasHistory() {
 function restoreCanvasSnapshot(snapshot) {
     if (!snapshot) return;
     canvasItems.value = snapshot.items.map((item, index) => ({ ...item, zIndex: item.zIndex ?? index + 1 }));
-    bodyCanvasPosition.value = { ...snapshot.body };
+    bodyCanvasPosition.value = { ...(snapshot.body ?? bodyCanvasPosition.value) };
+    canvasStrokes.value = snapshot.strokes ?? [];
     canvasRevision.value += 1;
     scheduleSave();
 }
@@ -236,6 +351,11 @@ function refineHandwriting() {
             refinedCount += 1;
         }
     }
+    for (const stroke of canvasStrokes.value) {
+        stroke.originalPoints ??= JSON.parse(JSON.stringify(stroke.points));
+        stroke.points = refineStroke(stroke.points, refinementDefaults);
+        refinedCount += 1;
+    }
     canvasRevision.value += 1;
     scheduleSave();
     saveMessage.value = refinedCount
@@ -247,6 +367,10 @@ function restoreHandwriting() {
     for (const item of canvasItems.value) {
         if (item.type === 'drawing')
             restoreCanvasDrawing(item);
+    }
+    for (const stroke of canvasStrokes.value) {
+        if (stroke.originalPoints)
+            stroke.points = JSON.parse(JSON.stringify(stroke.originalPoints));
     }
     canvasRevision.value += 1;
     scheduleSave();
@@ -493,6 +617,65 @@ function deleteCanvasItem(item) {
         activeCanvasItemId.value = null;
     scheduleSave();
 }
+function getSelectedCanvasItem() {
+    return canvasItems.value.find((item) => item.id === activeCanvasItemId.value);
+}
+function copySelectedCanvasItem() {
+    const item = getSelectedCanvasItem();
+    if (!item)
+        return;
+    const question = item.questionId ? quizQuestions.value.find((entry) => entry.id === item.questionId) : undefined;
+    canvasClipboard.value = {
+        item: JSON.parse(JSON.stringify(item)),
+        question: question ? JSON.parse(JSON.stringify(question)) : undefined,
+    };
+}
+function cutSelectedCanvasItem() {
+    const item = getSelectedCanvasItem();
+    if (!item)
+        return;
+    copySelectedCanvasItem();
+    deleteCanvasItem(item);
+}
+function pasteCanvasItem() {
+    if (!canvasClipboard.value)
+        return;
+    pushCanvasHistory();
+    const item = JSON.parse(JSON.stringify(canvasClipboard.value.item));
+    item.id = crypto.randomUUID();
+    item.x = clamp(item.x + 20, 0, Math.max(0, 730 - item.w));
+    item.y += 20;
+    item.zIndex = Math.max(0, ...canvasItems.value.map((entry) => entry.zIndex ?? 0)) + 1;
+    delete item.source;
+    if (canvasClipboard.value.question) {
+        const question = JSON.parse(JSON.stringify(canvasClipboard.value.question));
+        question.id = crypto.randomUUID();
+        item.questionId = question.id;
+        quizQuestions.value.push(question);
+    }
+    else {
+        delete item.questionId;
+    }
+    canvasItems.value.push(item);
+    activeCanvasItemId.value = item.id;
+    scheduleSave();
+}
+function deleteSelectedCanvasItem() {
+    const item = getSelectedCanvasItem();
+    if (item)
+        deleteCanvasItem(item);
+}
+function changeSelectedCanvasLayer(direction) {
+    const item = getSelectedCanvasItem();
+    if (!item)
+        return;
+    pushCanvasHistory();
+    const layers = canvasItems.value.map((entry) => entry.zIndex ?? 0);
+    item.zIndex = direction === 'front'
+        ? Math.max(...layers) + 1
+        : Math.min(...layers) - 1;
+    scheduleSave();
+}
 function removeQuizOption(question, optionIndex) {
     if (question.options.length <= 2)
         return;
@@ -576,6 +759,127 @@ function getDrawingPoint(svg, event) {
         timestamp: typeof event.timeStamp === 'number' ? event.timeStamp : Date.now(),
     };
 }
+function getCanvasPoint(event) {
+    const rect = canvasSurface.value?.getBoundingClientRect();
+    if (!rect)
+        return null;
+    return {
+        x: clamp((event.clientX - rect.left) / paperScale.value, 0, 730),
+        y: clamp((event.clientY - rect.top) / paperScale.value, 0, paperSheetHeight.value),
+        pressure: event.pressure > 0 ? event.pressure : 0.5,
+        timestamp: event.timeStamp,
+    };
+}
+function distanceToSegment(point, start, end) {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const lengthSquared = dx * dx + dy * dy;
+    if (!lengthSquared)
+        return Math.hypot(point.x - start.x, point.y - start.y);
+    const ratio = clamp(((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSquared, 0, 1);
+    return Math.hypot(point.x - (start.x + ratio * dx), point.y - (start.y + ratio * dy));
+}
+function eraseCanvasAt(point, eraseObjects) {
+    if (eraseObjects) {
+        for (let index = canvasItems.value.length - 1; index >= 0; index -= 1) {
+            const item = canvasItems.value[index];
+            if (point.x >= item.x && point.x <= item.x + item.w && point.y >= item.y && point.y <= item.y + item.h) {
+                canvasItems.value.splice(index, 1);
+                if (activeCanvasItemId.value === item.id)
+                    activeCanvasItemId.value = null;
+                if (item.questionId)
+                    quizQuestions.value = quizQuestions.value.filter((question) => question.id !== item.questionId);
+                break;
+            }
+        }
+        return;
+    }
+    for (let index = canvasStrokes.value.length - 1; index >= 0; index -= 1) {
+        const stroke = canvasStrokes.value[index];
+        const points = stroke.points ?? [];
+        const radius = Math.max(8, (stroke.width ?? 3) + 5);
+        const hit = points.length === 1
+            ? Math.hypot(point.x - points[0].x, point.y - points[0].y) <= radius
+            : points.slice(1).some((next, segmentIndex) => distanceToSegment(point, points[segmentIndex], next) <= radius);
+        if (hit) {
+            canvasStrokes.value.splice(index, 1);
+            break;
+        }
+    }
+}
+function beginCanvasPointer(event) {
+    if (event.pointerType === 'touch') {
+        touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (touchPoints.size >= 2) {
+            if (zoomLocked.value) {
+                touchPoints.delete(event.pointerId);
+                return;
+            }
+            if (canvasPointerState.value || dragState.value || resizeState.value) {
+                const snapshot = canvasUndoStack.value.pop();
+                if (snapshot)
+                    restoreCanvasSnapshot(snapshot);
+                canvasPointerState.value = null;
+                dragState.value = null;
+                resizeState.value = null;
+                activeDrawingId.value = null;
+            }
+            const pointerIds = Array.from(touchPoints.keys()).slice(0, 2);
+            const [first, second] = pointerIds.map((id) => touchPoints.get(id));
+            pinchGesture = {
+                pointerIds,
+                distance: Math.max(1, Math.hypot(second.x - first.x, second.y - first.y)),
+                zoom: zoomFactor.value,
+            };
+            event.preventDefault();
+            event.stopPropagation();
+            canvasSurface.value?.setPointerCapture(event.pointerId);
+            return;
+        }
+    }
+    if (activeTool.value === 'select' || canvasPointerState.value)
+        return;
+    const target = event.target;
+    if (target instanceof Element && target.closest('button, input, textarea, select, [contenteditable="true"], .canvas-item-header, .canvas-resize-handle'))
+        return;
+    const point = getCanvasPoint(event);
+    if (!point)
+        return;
+    event.preventDefault();
+    event.stopPropagation();
+    canvasSurface.value?.setPointerCapture(event.pointerId);
+    pushCanvasHistory();
+    if (activeTool.value === 'pen' || activeTool.value === 'highlighter') {
+        const stroke = {
+            id: crypto.randomUUID(),
+            color: penColor.value,
+            width: activeTool.value === 'highlighter' ? Math.max(penWidth.value * 3, 8) : penWidth.value,
+            opacity: activeTool.value === 'highlighter' ? Math.min(inkOpacity.value, 0.35) : inkOpacity.value,
+            points: [point],
+        };
+        canvasStrokes.value.push(stroke);
+        canvasPointerState.value = { pointerId: event.pointerId, kind: activeTool.value, stroke };
+        return;
+    }
+    if (activeTool.value === 'eraser' || activeTool.value === 'object-eraser') {
+        const eraseObjects = activeTool.value === 'object-eraser';
+        eraseCanvasAt(point, eraseObjects);
+        canvasPointerState.value = { pointerId: event.pointerId, kind: activeTool.value };
+        return;
+    }
+    const shape = activeTool.value === 'shape-ellipse' ? 'ellipse' : 'rectangle';
+    const item = createCanvasItem('shape', {
+        x: point.x,
+        y: point.y,
+        w: 6,
+        h: 6,
+        shape,
+        color: penColor.value,
+    });
+    canvasItems.value.push(item);
+    activeCanvasItemId.value = item.id;
+    canvasPointerState.value = { pointerId: event.pointerId, kind: activeTool.value, shape, itemId: item.id, start: point };
+}
 function startDrawing(item, event) {
     const svg = event.currentTarget;
     pushCanvasHistory();
@@ -590,26 +894,35 @@ function startDrawing(item, event) {
 function getCanvasTitle() {
     if (title.value.trim())
         return title.value.trim();
-    const documentContent = editor.value?.getJSON().content ?? [];
-    const heading = documentContent.find((node) => node.type === 'heading');
-    const headingText = heading?.content?.map((node) => node.text ?? '').join('').trim();
-    if (headingText)
-        return headingText.slice(0, 100);
-    const text = editor.value?.getText().trim() ?? '';
-    return text.split(/\r?\n/).find(Boolean)?.slice(0, 80) || title.value.trim() || '無題の記事';
+    return getCanvasText().split(/\r?\n/).find(Boolean)?.slice(0, 80) || '無題の記事';
+}
+function textFromDocument(node) {
+    if (Array.isArray(node))
+        return node.map(textFromDocument).join('');
+    if (!node || typeof node !== 'object')
+        return '';
+    return `${node.text ?? ''}${node.type === 'hardBreak' ? '\n' : ''}${textFromDocument(node.content)}`;
+}
+function getCanvasText() {
+    return canvasItems.value
+        .filter((item) => ['text', 'quote', 'code', 'table'].includes(item.type))
+        .map((item) => item.richContent ? textFromDocument(item.richContent) : item.content)
+        .filter(Boolean)
+        .join('\n')
+        .trim();
 }
 function getCanvasSummary() {
     if (summary.value.trim())
         return summary.value.trim();
     if (!autoSummaryEnabled.value)
         return '';
-    const text = editor.value?.getText().trim() ?? '';
+    const text = getCanvasText();
     return text.split(/[。\n]/).find(Boolean)?.slice(0, 160) ?? '';
 }
 async function generateSummary() {
-    const content = editor.value?.getText().trim() ?? '';
+    const content = getCanvasText();
     if (!content) {
-        summaryError.value = '概要を作成する本文を入力してください。';
+        summaryError.value = '概要を作成するテキストブロックをキャンバスに追加してください。';
         return;
     }
     summaryBusy.value = true;
@@ -673,32 +986,29 @@ const editor = useEditor({
         }
     },
 });
-const formattingEditor = computed(() => activeCanvasTextEditor.value ?? editor.value);
+const formattingEditor = computed(() => activeCanvasTextEditor.value);
 const tags = computed(() => tagsInput.value.split(',').map((tag) => tag.trim()).filter(Boolean));
-const paperSheetHeight = computed(() => Math.max(bodyCanvasPosition.value.y + bodyCanvasPosition.value.h + 58, ...canvasItems.value.map((item) => item.y + item.h + 58)));
+const paperSheetHeight = computed(() => Math.max(830, ...canvasItems.value.map((item) => item.y + item.h + 58), ...canvasStrokes.value.flatMap((stroke) => (stroke.points ?? []).map((point) => point.y + 58))));
 const previewPaperHeight = computed(() => paperSheetHeight.value + previewCanvasOffsetY.value);
 const paperFrameStyle = computed(() => ({
     '--paper-content-height': `${preview.value ? previewPaperHeight.value : paperSheetHeight.value}px`,
     '--paper-scale': preview.value ? previewPaperScale.value : paperScale.value,
     height: `${Math.max(830, preview.value ? previewPaperHeight.value : paperSheetHeight.value) * (preview.value ? previewPaperScale.value : paperScale.value)}px`,
 }));
-const previewBodyStyle = computed(() => ({
-    position: 'relative',
-    width: '100%',
-    minHeight: 'auto',
-    padding: '0',
-}));
+const paperStyle = computed(() => ({ backgroundColor: canvasBackground.value }));
 const previewCanvasStyle = computed(() => ({
     top: `${previewCanvasOffsetY.value}px`,
+    height: `${paperSheetHeight.value}px`,
 }));
-function openPreview() {
+async function openPreview() {
     previewPaperScale.value = paperScale.value;
-    const sheetRect = paperSheet.value?.getBoundingClientRect();
-    const canvasRect = canvasSurface.value?.getBoundingClientRect();
-    if (sheetRect && canvasRect) {
-        previewCanvasOffsetY.value = (canvasRect.top - sheetRect.top) / paperScale.value;
-    }
     preview.value = true;
+    await nextTick();
+    const sheetRect = paperSheet.value?.getBoundingClientRect();
+    const anchorRect = previewCanvasAnchor.value?.getBoundingClientRect();
+    if (sheetRect && anchorRect) {
+        previewCanvasOffsetY.value = (anchorRect.top - sheetRect.top) / previewPaperScale.value;
+    }
 }
 function canvasTextHtml(item) {
     return item.richContent
@@ -710,7 +1020,9 @@ onMounted(async () => {
     observePaperSheet(paperSheet.value);
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', stopPointerDrag);
+    window.addEventListener('pointercancel', stopPointerDrag);
     window.addEventListener('mouseup', stopPointerDrag);
+    window.addEventListener('keydown', handleEditorKeydown);
     document.addEventListener('pointerdown', handleCanvasOutsidePointerDown, true);
     try {
         authorId.value = (await getCurrentUser())?.id ?? 'local-user';
@@ -729,6 +1041,22 @@ onMounted(async () => {
                     ...item,
                     zIndex: item.zIndex ?? index + 1,
                 }));
+                canvasStrokes.value = Array.isArray(existing.canvas?.strokes) ? existing.canvas.strokes : [];
+                const tools = existing.canvas?.tools;
+                if (tools) {
+                    const validTools = ['select', 'pen', 'highlighter', 'eraser', 'object-eraser', 'shape-rectangle', 'shape-ellipse'];
+                    activeTool.value = validTools.includes(tools.activeTool) ? tools.activeTool : 'pen';
+                    penColor.value = /^#[\da-f]{6}$/i.test(tools.penColor) ? tools.penColor : '#7f6658';
+                    penWidth.value = Number.isFinite(tools.penWidth) ? clamp(tools.penWidth, 0.5, 30) : 3;
+                    inkOpacity.value = Number.isFinite(tools.inkOpacity) ? clamp(tools.inkOpacity, 0.1, 1) : 1;
+                    zoomFactor.value = Number.isFinite(tools.zoomFactor) ? clamp(tools.zoomFactor, 0.5, 2.5) : 1;
+                    zoomLocked.value = tools.zoomLocked === true;
+                }
+                const background = existing.canvas?.background;
+                if (background) {
+                    canvasBackground.value = /^#[\da-f]{6}$/i.test(background.color) ? background.color : '#fffdfa';
+                    canvasPattern.value = ['plain', 'grid', 'dots'].includes(background.pattern) ? background.pattern : 'plain';
+                }
                 quizQuestions.value = existing.quizQuestions ?? [];
                 for (const question of quizQuestions.value) {
                     if (!canvasItems.value.some((item) => item.questionId === question.id)) {
@@ -739,6 +1067,20 @@ onMounted(async () => {
                 }
                 autoSummaryEnabled.value = existing.autoSummaryEnabled ?? true;
                 editor.value?.commands.setContent(existing.content);
+                const legacyText = editor.value?.getText().trim();
+                if (legacyText && !canvasItems.value.some((item) => item.source === 'legacy-body')) {
+                    const body = existing.canvas?.body;
+                    const item = createCanvasItem('text', {
+                        x: body?.x ?? 24,
+                        y: body?.y ?? 24,
+                        w: body?.w ?? 650,
+                        h: body?.h ?? 500,
+                    });
+                    item.content = '';
+                    item.richContent = existing.content;
+                    item.source = 'legacy-body';
+                    canvasItems.value.unshift(item);
+                }
             }
             else {
                 saveError.value = '記事が見つかりません。新しい記事として作成します。';
@@ -762,6 +1104,13 @@ onMounted(async () => {
                 editor.value?.commands.setContent('<h2>まず全体像</h2><p>テーマの全体像を短く説明します。</p><h2>ポイント 1</h2><p>ひとつ目の要点と、その理由を書きます。</p><h2>ポイント 2</h2><p>ふたつ目の要点を、具体例と一緒に紹介します。</p><h2>ポイント 3</h2><p>最後の要点を整理します。</p><blockquote><p>✳ ここに大切なまとめを入れましょう。</p></blockquote>');
             }
         }
+        if (isNew.value && editor.value && !editor.value.isEmpty) {
+            const item = createCanvasItem('text', { x: 24, y: 24, w: 650, h: 600 });
+            item.content = '';
+            item.richContent = editor.value.getJSON();
+            item.source = 'template-content';
+            canvasItems.value.unshift(item);
+        }
     }
     catch (error) {
         saveError.value = error instanceof Error ? error.message : '記事を読み込めませんでした。';
@@ -775,11 +1124,22 @@ watch([title, summary, category, tagsInput, cover, autoSummaryEnabled], () => {
     }
 });
 watch(canvasItems, () => {
-    if (ready.value) {
+    if (ready.value && !canvasPointerState.value) {
         scheduleSave();
         canvasRevision.value += 1;
     }
 }, { deep: true });
+watch(canvasStrokes, () => {
+    if (ready.value && !canvasPointerState.value) {
+        scheduleSave();
+        canvasRevision.value += 1;
+    }
+}, { deep: true });
+watch([activeTool, penColor, penWidth, inkOpacity, zoomFactor, zoomLocked, canvasBackground, canvasPattern], () => {
+    if (ready.value)
+        scheduleSave();
+});
+watch(zoomFactor, updatePaperScale);
 watch(bodyCanvasPosition, () => {
     if (ready.value) {
         scheduleSave();
@@ -791,10 +1151,23 @@ watch(quizQuestions, () => {
         scheduleSave();
 }, { deep: true });
 function currentArticle(status) {
-    const content = editor.value?.getJSON() ?? { type: 'doc', content: [] };
+    const content = { type: 'doc', content: [] };
     const id = isNew.value ? (route.query.id ? String(route.query.id) : crypto.randomUUID()) : articleId.value;
     const publishedAt = status === 'published' ? new Date().toISOString() : undefined;
-    const canvas = { mode: 'block', items: canvasItems.value, body: bodyCanvasPosition.value };
+    const canvas = {
+        mode: 'full-page',
+        items: canvasItems.value,
+        strokes: canvasStrokes.value,
+        tools: {
+            activeTool: activeTool.value,
+            penColor: penColor.value,
+            penWidth: penWidth.value,
+            inkOpacity: inkOpacity.value,
+            zoomFactor: zoomFactor.value,
+            zoomLocked: zoomLocked.value,
+        },
+        background: { color: canvasBackground.value, pattern: canvasPattern.value },
+    };
     return {
         id,
         slug: slugify(getCanvasTitle()),
@@ -880,7 +1253,11 @@ async function insertImage(event) {
     saveError.value = '';
     try {
         const src = await uploadArticleImage(file);
-        editor.value?.chain().focus().setImage({ src, alt: file.name }).run();
+        const item = createCanvasItem('image', { content: src });
+        item.alt = file.name;
+        canvasItems.value.push(item);
+        activeCanvasItemId.value = item.id;
+        scheduleSave();
     }
     catch (error) {
         saveError.value = error instanceof Error ? error.message : '画像をアップロードできませんでした。';
@@ -934,9 +1311,6 @@ function addTable() {
     activeCanvasTextEditor.value = null;
     scheduleSave();
 }
-function previewHtml() {
-    return editor.value?.isEmpty ? '' : editor.value?.getHTML() ?? '';
-}
 function updatePaperScale() {
     if (preview.value)
         return;
@@ -947,7 +1321,8 @@ function updatePaperScale() {
     }
     const style = getComputedStyle(parent);
     const availableWidth = parent.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
-    paperScale.value = Math.min(1, Math.max(0.01, availableWidth / 730));
+    const fitScale = Math.min(1, Math.max(0.01, availableWidth / 730));
+    paperScale.value = fitScale * zoomFactor.value;
 }
 function observePaperSheet(sheet) {
     paperResizeObserver?.disconnect();
@@ -972,7 +1347,9 @@ onBeforeUnmount(() => {
         clearTimeout(saveTimer);
     window.removeEventListener('pointermove', handlePointerMove);
     window.removeEventListener('pointerup', stopPointerDrag);
+    window.removeEventListener('pointercancel', stopPointerDrag);
     window.removeEventListener('mouseup', stopPointerDrag);
+    window.removeEventListener('keydown', handleEditorKeydown);
     document.removeEventListener('pointerdown', handleCanvasOutsidePointerDown, true);
     editor.value?.destroy();
 });
@@ -989,13 +1366,17 @@ onBeforeUnmount(() => {
     <div class="editor-workspace">
       <aside class="editor-sidebar">
         <div class="sidebar-heading"><span>記事の設定</span><button aria-label="設定を折りたたむ"><ChevronDown :size="15" /></button></div>
+        <label class="field-label" for="article-title">タイトル</label>
+        <input id="article-title" v-model="title" class="title-input" placeholder="記事タイトル" />
+        <label class="field-label" for="article-summary">概要</label>
+        <textarea id="article-summary" v-model="summary" class="sidebar-textarea" rows="3" placeholder="記事の概要"></textarea>
         <div class="summary-setting">
           <label class="summary-setting-toggle">
             <input v-model="autoSummaryEnabled" type="checkbox" />
             <span><Sparkles :size="14" /><b>AIによる概要作成</b></span>
             <small>{{ autoSummaryEnabled ? '有効' : '無効' }}</small>
           </label>
-          <button type="button" class="summary-generate-button" :disabled="summaryBusy" @click="generateSummary">{{ summaryBusy ? '生成中…' : '本文から概要を作成' }}</button>
+          <button type="button" class="summary-generate-button" :disabled="summaryBusy" @click="generateSummary">{{ summaryBusy ? '生成中…' : 'キャンバスから概要を作成' }}</button>
           <small v-if="summaryError" class="summary-generation-error" role="alert">{{ summaryError }}</small>
         </div>
         <label class="field-label" for="article-category">カテゴリ</label>
@@ -1014,25 +1395,40 @@ onBeforeUnmount(() => {
       <section class="editor-main">
           <div class="editor-toolbar-wrap">
             <div class="editor-toolbar">
-              <button title="元に戻す" :disabled="!formattingEditor?.can().undo()" @mousedown.prevent @click="formattingEditor?.chain().focus().undo().run()"><Undo2 :size="17" /></button>
-              <button title="やり直す" :disabled="!formattingEditor?.can().redo()" @mousedown.prevent @click="formattingEditor?.chain().focus().redo().run()"><Redo2 :size="17" /></button><span class="toolbar-separator"></span>
-              <select aria-label="テキストスタイル" @change="(event) => { const val = (event.target).value; if (val === 'p') formattingEditor?.chain().focus().setParagraph().run(); else formattingEditor?.chain().focus().toggleHeading({ level: Number(val) }).run() }"><option value="p">本文</option><option value="1">見出し 1</option><option value="2">見出し 2</option><option value="3">見出し 3</option></select>
+              <button title="選択・移動" :class="{ selected: activeTool === 'select' }" @click="activeTool = 'select'"><MousePointer2 :size="17" /></button>
+              <button title="ペン" :class="{ selected: activeTool === 'pen' }" @click="activeTool = 'pen'"><Pencil :size="17" /></button>
+              <button title="蛍光ペン" :class="{ selected: activeTool === 'highlighter' }" @click="activeTool = 'highlighter'"><Highlighter :size="17" /></button>
+              <button title="ストローク消しゴム" :class="{ selected: activeTool === 'eraser' }" @click="activeTool = 'eraser'"><Eraser :size="17" /></button>
+              <button title="オブジェクト消しゴム" :class="{ selected: activeTool === 'object-eraser' }" @click="activeTool = 'object-eraser'"><X :size="17" /></button>
               <span class="toolbar-separator"></span>
+              <button title="四角形を描く" :class="{ selected: activeTool === 'shape-rectangle' }" @click="activeTool = 'shape-rectangle'"><Square :size="17" /></button>
+              <button title="楕円を描く" :class="{ selected: activeTool === 'shape-ellipse' }" @click="activeTool = 'shape-ellipse'"><Circle :size="17" /></button>
+              <label class="text-style-control" title="ペンの色"><span>色</span><input v-model="penColor" type="color" aria-label="ペンの色" /></label>
+              <label class="text-style-control" title="ペンの太さ"><span>太さ</span><input v-model.number="penWidth" type="number" min="0.5" max="30" step="0.5" aria-label="ペンの太さ（ピクセル）" /><span>px</span></label>
+              <label class="text-style-control" title="インクの透明度"><span>透明度</span><input v-model.number="inkOpacity" type="range" min="0.1" max="1" step="0.05" aria-label="インクの透明度" /></label>
+              <div class="ink-palette" role="group" aria-label="インクの色パレット">
+                <button v-for="color in inkPalette" :key="color" type="button" :title="`${color}を選ぶ`" :aria-label="`${color}を選ぶ`" :class="{ selected: penColor === color }" :style="{ backgroundColor: color }" @click="penColor = color"></button>
+              </div>
+              <label class="text-style-control" title="キャンバスの背景色"><span>背景</span><input v-model="canvasBackground" type="color" aria-label="キャンバスの背景色" /></label>
+              <select v-model="canvasPattern" aria-label="キャンバスの背景パターン"><option value="plain">無地</option><option value="grid">方眼</option><option value="dots">ドット</option></select>
+            </div>
+          </div>
+          <div v-if="activeCanvasTextEditor" class="editor-toolbar-wrap">
+            <div class="editor-toolbar">
+              <button title="元に戻す" :disabled="!formattingEditor?.can().undo()" @mousedown.prevent @click="formattingEditor?.chain().focus().undo().run()"><Undo2 :size="17" /></button>
+              <button title="やり直す" :disabled="!formattingEditor?.can().redo()" @mousedown.prevent @click="formattingEditor?.chain().focus().redo().run()"><Redo2 :size="17" /></button>
+              <select aria-label="テキストスタイル" @change="(event) => { const val = event.target.value; if (val === 'p') formattingEditor?.chain().focus().setParagraph().run(); else formattingEditor?.chain().focus().toggleHeading({ level: Number(val) }).run() }"><option value="p">本文</option><option value="1">見出し 1</option><option value="2">見出し 2</option><option value="3">見出し 3</option></select>
               <button title="太字" :class="{ selected: formattingEditor?.isActive('bold') }" @mousedown.prevent @click="formattingEditor?.chain().focus().toggleBold().run()"><Bold :size="17" /></button>
               <button title="斜体" :class="{ selected: formattingEditor?.isActive('italic') }" @mousedown.prevent @click="formattingEditor?.chain().focus().toggleItalic().run()"><Italic :size="17" /></button>
               <button title="蛍光ペン" :class="{ selected: formattingEditor?.isActive('highlight') }" @mousedown.prevent @click="applyHighlight"><Highlighter :size="17" /></button>
               <label class="text-style-control" title="蛍光ペンの色"><span>蛍光色</span><input v-model="highlightColor" type="color" aria-label="蛍光ペンの色" @input="applyHighlightColor" /></label>
               <button title="下線" :class="{ selected: formattingEditor?.isActive('underline') }" @mousedown.prevent @click="formattingEditor?.chain().focus().toggleUnderline().run()"><Underline :size="17" /></button>
-              <label class="text-style-control" title="本文の文字色"><span>文字色</span><input type="color" aria-label="本文の文字色" value="#46413c" @input="applyBodyTextStyle('color', $event)" /></label>
-              <label class="text-style-control" title="文字サイズ（px）"><span>文字サイズ</span><input type="number" min="1" max="200" value="16" aria-label="文字サイズ（ピクセル）" @change="applyBodyTextStyle('fontSize', $event)" /><span>px</span></label>
+              <label class="text-style-control" title="文字色"><span>文字色</span><input type="color" aria-label="文字色" value="#46413c" @input="applyBodyTextStyle('color', $event)" /></label>
               <button title="箇条書き" :class="{ selected: formattingEditor?.isActive('bulletList') }" @mousedown.prevent @click="formattingEditor?.chain().focus().toggleBulletList().run()"><List :size="17" /></button>
               <button title="番号付きリスト" :class="{ selected: formattingEditor?.isActive('orderedList') }" @mousedown.prevent @click="formattingEditor?.chain().focus().toggleOrderedList().run()"><ListOrdered :size="17" /></button>
-              <span class="toolbar-separator"></span>
               <button title="引用" @mousedown.prevent @click="formattingEditor?.chain().focus().toggleBlockquote().run()"><MessageSquareQuote :size="17" /></button>
               <button title="コードブロック" @mousedown.prevent @click="formattingEditor?.chain().focus().toggleCodeBlock().run()"><Code2 :size="17" /></button>
               <button title="吹き出しを追加" @click="insertSpeechBubble"><span class="bubble-tool">•••</span></button>
-              <button title="クイズを追加" @click="addQuizQuestion"><Sparkles :size="16" /></button>
-              <button title="画像を追加" @click="fileInput?.click()"><ImagePlus :size="17" /></button>
             </div>
           </div>
           <div class="sheet-item-tools">
@@ -1043,8 +1439,17 @@ onBeforeUnmount(() => {
             <button @click="addCanvasItem('shape', 'triangle')">三角</button>
             <button @click="addCanvasItem('shape', 'arrow')">矢印</button>
             <button @click="addCanvasItem('shape', 'line')">線</button>
-            <button @click="addCanvasItem('drawing')"><Plus :size="13" />手書き</button>
+            <button @click="activeTool = 'pen'"><Pencil :size="13" />手書き</button>
+            <button title="画像をキャンバスに追加" @click="fileInput?.click()"><ImagePlus :size="13" />画像</button>
+            <button @click="addCanvasItem('code')"><Code2 :size="13" />コード</button>
             <button @click="addCanvasItem('quote')">吹き出し</button>
+            <button @click="addQuizQuestion"><Sparkles :size="13" />クイズ</button>
+            <button title="選択中の要素をコピー" :disabled="!getSelectedCanvasItem()" @click="copySelectedCanvasItem"><Copy :size="13" />コピー</button>
+            <button title="選択中の要素を切り取り" :disabled="!getSelectedCanvasItem()" @click="cutSelectedCanvasItem"><Scissors :size="13" />切り取り</button>
+            <button title="要素を貼り付け" :disabled="!canvasClipboard" @click="pasteCanvasItem"><ClipboardPaste :size="13" />貼り付け</button>
+            <button title="選択中の要素を削除" :disabled="!getSelectedCanvasItem()" @click="deleteSelectedCanvasItem"><X :size="13" />削除</button>
+            <button title="選択中の要素を最前面へ" :disabled="!getSelectedCanvasItem()" @click="changeSelectedCanvasLayer('front')">最前面</button>
+            <button title="選択中の要素を最背面へ" :disabled="!getSelectedCanvasItem()" @click="changeSelectedCanvasLayer('back')">最背面</button>
             <button title="独立した表を追加" @mousedown.prevent @click="addTable"><Table2 :size="13" />表</button>
             <span class="toolbar-separator"></span>
             <button title="キャンバスの元に戻す" :disabled="!canvasUndoStack.length" @click="undoCanvasChange"><Undo2 :size="13" />戻す</button>
@@ -1055,22 +1460,9 @@ onBeforeUnmount(() => {
           </div>
           <div class="canvas-scroll">
             <div v-if="!preview" class="paper-sheet-frame" :style="paperFrameStyle">
-            <div ref="paperSheet" class="paper-sheet">
-              <div class="paper-meta"><span class="paper-category">{{ category }}</span><span>·</span><span>約{{ Math.max(1, Math.ceil((editor?.getText().length ?? 0) / 400)) }}分で読めます</span></div>
-              <textarea v-model="title" class="paper-title" rows="2" placeholder="記事タイトル" aria-label="記事タイトル"></textarea>
-              <textarea v-model="summary" class="paper-summary" rows="2" placeholder="記事の概要" aria-label="記事の概要"></textarea>
-              <div class="paper-author"><span class="avatar avatar-tiny">M</span><span>あなた</span><span class="paper-date">下書き</span></div>
-              <div class="paper-rule"></div>
-              <div ref="canvasSurface" class="canvas-surface paper-canvas" @pointerdown.capture="selectTableAtPointer" @pointerdown.self="activeCanvasItemId = null">
-                <div class="canvas-item canvas-item-body" :class="{ selected: activeCanvasItemId === bodyCanvasId }" :style="{ left: `${bodyCanvasPosition.x}px`, top: `${bodyCanvasPosition.y}px`, width: `${bodyCanvasPosition.w}px`, height: `${bodyCanvasPosition.h}px`, zIndex: 1 }" @pointerdown="activeCanvasItemId = bodyCanvasId">
-                  <div v-if="activeCanvasItemId === bodyCanvasId" class="canvas-item-header" @pointerdown.stop="startBodyCanvasDrag">
-                    <span title="ドラッグして本文を移動" aria-label="ドラッグして本文を移動">⠿ 本文</span>
-                  </div>
-                  <EditorContent v-if="editor" :editor="editor" />
-                  <template v-if="activeCanvasItemId === bodyCanvasId">
-                    <span v-for="corner in ['nw', 'ne', 'sw', 'se']" :key="corner" class="canvas-resize-handle" :class="`resize-${corner}`" :aria-label="`本文のサイズ変更 ${corner}`" @pointerdown="startBodyCanvasResize(corner, $event)"></span>
-                  </template>
-                </div>
+            <div ref="paperSheet" class="paper-sheet" :class="`canvas-background-${canvasPattern}`" :style="paperStyle">
+              <div ref="canvasSurface" class="canvas-surface paper-canvas" :class="`tool-${activeTool}`" @pointerdown.capture="beginCanvasPointer" @pointerdown.self="activeCanvasItemId = null">
+                <CanvasInk :strokes="canvasStrokes" :height="paperSheetHeight" />
                 <div v-if="tableOutlinePosition" class="table-selection-outline" :style="{ left: `${tableOutlinePosition.left}px`, top: `${tableOutlinePosition.top}px`, width: `${tableOutlinePosition.width}px`, height: `${tableOutlinePosition.height}px` }" aria-hidden="true"></div>
                 <div v-if="tableMenuPosition" class="table-floating-menu" :style="{ left: `${tableMenuPosition.left}px`, top: `${tableMenuPosition.top}px` }" aria-label="表の編集" @pointerdown.stop>
                   <button type="button" title="行を上に追加" @pointerdown.prevent @click="selectedTableEditor?.chain().focus().addRowBefore().run()">行＋上</button>
@@ -1107,9 +1499,9 @@ onBeforeUnmount(() => {
                     <button type="button" class="canvas-item-delete" @pointerdown.stop @click="deleteCanvasItem(item)">削除</button>
                   </div>
                   <CanvasTextEditor v-if="item.type === 'text' || item.type === 'quote' || item.type === 'table'" :item="item" :style="{ color: item.textColor || '#3a3430', fontSize: `${item.fontSize ?? 14}px` }" @activate="activateCanvasTextEditor(item, $event)" @selection-update="updateCanvasTableMenu(item, $event)" @table-pointer-down="(currentEditor, wrapper) => selectCanvasTable(item, currentEditor, wrapper)" />
-                  <textarea v-else-if="(item.type === 'code' || item.type === 'image') && activeCanvasItemId === item.id" v-model="item.content" class="canvas-item-editor" :placeholder="item.type === 'code' ? 'コードを記述' : 'ここに内容を入力'" @pointerdown.stop></textarea>
+                  <textarea v-else-if="item.type === 'code' && activeCanvasItemId === item.id" v-model="item.content" class="canvas-item-editor" placeholder="コードを記述" @pointerdown.stop></textarea>
                   <div v-else-if="item.type === 'code'" class="canvas-code-preview" :style="{ color: item.textColor || '#efede5', fontSize: `${item.fontSize ?? 14}px` }">{{ item.content }}</div>
-                  <img v-else-if="item.type === 'image' && item.content.startsWith('data:image/')" class="canvas-image-preview" :src="item.content" alt="" />
+                  <img v-else-if="item.type === 'image' && item.content" class="canvas-image-preview" :src="item.content" :alt="item.alt || ''" />
                   <div v-else-if="item.type === 'image'" class="canvas-image-placeholder">画像URLを設定</div>
                   <svg v-else-if="item.type === 'shape'" class="canvas-shape" :style="{ stroke: item.color || '#b96c50', fill: item.fillColor || 'rgba(198,111,81,.08)', strokeWidth: item.strokeWidth ?? 2 }" viewBox="0 0 160 100" preserveAspectRatio="none" aria-hidden="true">
                     <rect v-if="item.shape === 'rectangle'" x="12" y="12" width="136" height="76" :rx="item.cornerRadius ?? 8" />
@@ -1145,7 +1537,15 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
-          <div class="editor-bottom-bar"><span><span class="green-dot"></span>自動保存オン</span><span>{{ editor?.getText().length ?? 0 }} 文字</span><span class="bottom-spacer"></span><button @mousedown.prevent @click="formattingEditor?.chain().focus().setParagraph().run()">標準</button><span class="zoom-label">100%</span></div>
+          <div class="editor-bottom-bar">
+            <span><span class="green-dot"></span>自動保存オン</span>
+            <span>{{ canvasStrokes.length }} 筆跡</span>
+            <span class="bottom-spacer"></span>
+            <button type="button" aria-label="ズームアウト" @click="setZoom(zoomFactor - 0.1)">−</button>
+            <span class="zoom-label">{{ Math.round(zoomFactor * 100) }}%</span>
+            <button type="button" aria-label="ズームイン" @click="setZoom(zoomFactor + 0.1)">＋</button>
+            <button type="button" :class="{ selected: zoomLocked }" :aria-pressed="zoomLocked" :title="zoomLocked ? 'ズーム固定を解除' : 'ズームを固定'" @click="zoomLocked = !zoomLocked">{{ zoomLocked ? '固定中' : '固定' }}</button>
+          </div>
       </section>
     </div>
 
@@ -1154,18 +1554,19 @@ onBeforeUnmount(() => {
       <article class="reader preview-reader">
         <div class="paper-sheet-frame preview-sheet-frame" :style="paperFrameStyle">
         <div ref="paperSheet" class="paper-sheet preview-sheet">
-          <div class="paper-meta"><span class="paper-category">{{ category }}</span><span>·</span><span>約{{ Math.max(1, Math.ceil((editor?.getText().length ?? 0) / 400)) }}分で読めます</span></div>
+          <div class="paper-meta"><span class="paper-category">{{ category }}</span><span>·</span><span>約{{ Math.max(1, Math.ceil(getCanvasText().length / 400)) }}分で読めます</span></div>
           <h1 class="paper-title">{{ getCanvasTitle() }}</h1>
           <div v-if="getCanvasSummary()" class="paper-summary">{{ getCanvasSummary() }}</div>
           <div class="paper-author"><span class="avatar avatar-tiny">M</span><span>あなた</span><span class="paper-date">プレビュー</span></div>
           <div class="paper-rule"></div>
           <div v-if="cover" class="reader-cover"><img :src="cover" alt="" /></div>
-          <div class="reader-content" :style="previewBodyStyle" v-html="previewHtml()"></div>
-          <div v-if="canvasItems.length" class="preview-canvas" :style="previewCanvasStyle">
+          <div ref="previewCanvasAnchor" aria-hidden="true"></div>
+          <div class="preview-canvas" :style="previewCanvasStyle">
+            <CanvasInk :strokes="canvasStrokes" :height="paperSheetHeight" />
             <div v-for="(item, index) in canvasItems" :key="item.id" class="reader-canvas-item" :class="[`canvas-item-${item.type}`, `canvas-shape-${item.shape ?? 'rectangle'}`]" :style="{ left: `${item.x}px`, top: `${item.y}px`, width: `${item.w}px`, height: `${item.h}px`, zIndex: item.zIndex ?? index + 1, color: item.textColor || '#3a3430', fontSize: `${item.fontSize ?? 14}px` }">
               <div v-if="item.type === 'text' || item.type === 'quote' || item.type === 'table'" :class="item.type === 'table' ? 'canvas-item-editor canvas-rich-text' : 'canvas-item-editor canvas-rich-text reader-canvas-markdown canvas-markdown-preview'" :style="{ color: item.textColor || '#3a3430', fontSize: `${item.fontSize ?? 14}px` }" v-html="canvasTextHtml(item)"></div>
               <pre v-else-if="item.type === 'code'">{{ item.content }}</pre>
-              <img v-else-if="item.type === 'image' && item.content.startsWith('data:image/')" class="canvas-image-preview" :src="item.content" alt="" />
+              <img v-else-if="item.type === 'image' && item.content" class="canvas-image-preview" :src="item.content" :alt="item.alt || ''" />
               <div v-else-if="item.type === 'image'" class="reader-canvas-placeholder">{{ item.content || '画像' }}</div>
               <svg v-else-if="item.type === 'shape'" class="canvas-shape" :style="{ stroke: item.color || '#b96c50', fill: item.fillColor || 'rgba(198,111,81,.08)', strokeWidth: item.strokeWidth ?? 2 }" viewBox="0 0 160 100" preserveAspectRatio="none" aria-hidden="true">
                 <rect v-if="item.shape === 'rectangle'" x="12" y="12" width="136" height="76" :rx="item.cornerRadius ?? 8" />
