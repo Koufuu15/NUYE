@@ -1,0 +1,36 @@
+name: Build NUYE extension
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'apps/extension/**'
+      - '.github/workflows/deploy-extension.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/extension
+    env:
+      # TODO(NUYE): Set real public URLs and disable mock after auth/API integration.
+      VITE_NUYE_API_URL: https://api.nuye.example
+      VITE_NUYE_WEB_URL: https://nuye.example
+      VITE_NUYE_MOCK: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # TODO(NUYE): Commit package-lock.json and replace npm install with npm ci.
+      - run: npm install
+      - run: npm run check
+      - run: npm run zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nuye-extension-chrome
+          path: apps/extension/.output/*.zip
+          if-no-files-found: error
+      # TODO(NUYE): Add a protected release job using WXT submit after initial store registration.
+      # Keep store credentials in GitHub environment secrets; never publish mock builds.
