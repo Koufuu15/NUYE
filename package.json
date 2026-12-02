@@ -4,13 +4,16 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
-    "build": "vite build",
-    "preview": "vite preview --host 0.0.0.0 && supabase start",
-    "dev:app": "vite",
-    "supabase:start": "supabase start",
-    "supabase:stop": "supabase stop",
-    "supabase:status": "supabase status"
+      "dev": "vite",
+      "dev:app": "vite",
+      "dev:api": "wrangler pages dev dist --port 8788",
+      "build": "vite build",
+      "preview": "vite preview --host 0.0.0.0",
+      "supabase:start": "supabase start",
+      "supabase:stop": "supabase stop",
+      "supabase:status": "supabase status",
+      "db:push:staging": "supabase db push --db-url \"$STAGING_DB_URL\"",
+      "db:push:production": "supabase db push --db-url \"$PRODUCTION_DB_URL\""
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
