@@ -39,9 +39,10 @@ import {
     Square,
 } from 'lucide-vue-next';
 import { getArticle, getCurrentUser, saveArticle, slugify, uploadArticleImage } from '../lib/articles';
-import { generateArticleSummary, generateDiagramSuggestion } from '../lib/ai';
+import { editSelectedText, generateArticleSummary, generateDiagramSuggestion } from '../lib/ai';
 import { refineCanvasDrawing, refineStroke, restoreCanvasDrawing, buildSceneGraph, refinementDefaults } from '../lib/handwriting';
 import { markdownToHtml } from '../lib/markdown';
+import { getVideoSource, normalizeVideoUrl } from '../lib/video';
 import {
   DraggableTableView,
   EditableTable,
@@ -76,6 +77,8 @@ const fileInput = ref();
 const coverInput = ref();
 const canvasItems = ref([]);
 const canvasStrokes = ref([]);
+const selectedCanvasItemIds = ref([]);
+const selectedCanvasStrokeIds = ref([]);
 const canvasUndoStack = ref([]);
 const canvasRedoStack = ref([]);
 const canvasClipboard = ref(null);
@@ -106,6 +109,18 @@ const dragState = ref(null);
 const resizeState = ref(null);
 const activeDrawingId = ref(null);
 const activeTool = ref('pen');
+const lassoPath = ref([]);
+const videoDialogOpen = ref(false);
+const videoUrlInput = ref('');
+const videoError = ref('');
+const selectionAiDialogOpen = ref(false);
+const selectionAiMode = ref('polish');
+const selectionAiInstruction = ref('');
+const selectionAiText = ref('');
+const selectionAiResult = ref('');
+const selectionAiBusy = ref(false);
+const selectionAiError = ref('');
+const selectionAiSourceIds = ref([]);
 const penColor = ref('#7f6658');
 const penWidth = ref(3);
 const inkOpacity = ref(1);
@@ -126,6 +141,7 @@ function createCanvasItem(type, overrides = {}) {
         quote: { w: 240, h: 120, content: '大切なメッセージを、読者がすぐ見える位置に置きましょう。' },
         table: { w: 320, h: 180, content: '' },
         image: { w: 260, h: 150, content: '画像要素はブロック編集から追加できます。' },
+        video: { w: 360, h: 220, content: '' },
         code: { w: 260, h: 150, content: 'const article = "NUYE";\nconsole.log(article);' },
         shape: { w: 160, h: 110, content: '' },
         drawing: { w: 240, h: 160, content: '', },
@@ -227,7 +243,12 @@ function handlePointerMove(event) {
         const point = getCanvasPoint(event);
         if (!point)
             return;
-        if (state.kind === 'pen' || state.kind === 'highlighter') {
+        if (state.kind === 'lasso') {
+            const previous = state.points[state.points.length - 1];
+            if (Math.hypot(point.x - previous.x, point.y - previous.y) >= 3)
+                state.points.push(point);
+        }
+        else if (state.kind === 'pen' || state.kind === 'highlighter') {
             const previous = state.stroke.points[state.stroke.points.length - 1];
             if (Math.hypot(point.x - previous.x, point.y - previous.y) >= 1)
                 state.stroke.points.push(point);
@@ -251,6 +272,31 @@ function handlePointerMove(event) {
     }
     if (resizeState.value && canvasSurface.value) {
         const state = resizeState.value;
+        if (state.group) {
+            const scaleX = clamp((state.bounds.w + (event.clientX - state.startX) / paperScale.value) / state.bounds.w, 0.2, 4);
+            const scaleY = clamp((state.bounds.h + (event.clientY - state.startY) / paperScale.value) / state.bounds.h, 0.2, 4);
+            for (const original of state.items) {
+                const item = canvasItems.value.find((entry) => entry.id === original.id);
+                if (!item)
+                    continue;
+                item.x = state.bounds.x + (original.x - state.bounds.x) * scaleX;
+                item.y = state.bounds.y + (original.y - state.bounds.y) * scaleY;
+                item.w = Math.max(70, original.w * scaleX);
+                item.h = Math.max(54, original.h * scaleY);
+            }
+            for (const original of state.strokes) {
+                const stroke = canvasStrokes.value.find((entry) => entry.id === original.id);
+                if (!stroke)
+                    continue;
+                stroke.points = original.points.map((point) => ({
+                    ...point,
+                    x: state.bounds.x + (point.x - state.bounds.x) * scaleX,
+                    y: state.bounds.y + (point.y - state.bounds.y) * scaleY,
+                }));
+                stroke.width = original.width * (scaleX + scaleY) / 2;
+            }
+            return;
+        }
         const item = state.id === bodyCanvasId ? bodyCanvasPosition.value : canvasItems.value.find((entry) => entry.id === state.id);
         if (!item)
             return;
@@ -280,6 +326,26 @@ function handlePointerMove(event) {
     }
     if (!dragState.value || !canvasSurface.value)
         return;
+    if (dragState.value.group) {
+        const state = dragState.value;
+        const dx = (event.clientX - state.startX) / paperScale.value;
+        const dy = (event.clientY - state.startY) / paperScale.value;
+        const deltaX = clamp(dx, -state.bounds.x, 730 - state.bounds.x - state.bounds.w);
+        const deltaY = clamp(dy, -state.bounds.y, paperSheetHeight.value - state.bounds.y - state.bounds.h);
+        for (const original of state.items) {
+            const item = canvasItems.value.find((entry) => entry.id === original.id);
+            if (item) {
+                item.x = original.x + deltaX;
+                item.y = original.y + deltaY;
+            }
+        }
+        for (const original of state.strokes) {
+            const stroke = canvasStrokes.value.find((entry) => entry.id === original.id);
+            if (stroke)
+                stroke.points = original.points.map((point) => ({ ...point, x: point.x + deltaX, y: point.y + deltaY }));
+        }
+        return;
+    }
     const rect = canvasSurface.value.getBoundingClientRect();
     const item = dragState.value.id === bodyCanvasId
         ? bodyCanvasPosition.value
@@ -296,9 +362,17 @@ function stopPointerDrag(event) {
     if (pinchGesture?.pointerIds.includes(event.pointerId))
         pinchGesture = null;
     if (canvasPointerState.value?.pointerId === event.pointerId) {
+        const state = canvasPointerState.value;
         canvasPointerState.value = null;
-        canvasRevision.value += 1;
-        scheduleSave();
+        if (state.kind === 'lasso') {
+            selectLassoArea(state.points);
+            lassoPath.value = [];
+            activeTool.value = 'select';
+        }
+        else {
+            canvasRevision.value += 1;
+            scheduleSave();
+        }
     }
     if (dragState.value || resizeState.value || activeDrawingId.value)
         canvasRevision.value += 1;
@@ -455,7 +529,7 @@ function applySuggestion() {
 function handleCanvasOutsidePointerDown(event) {
     const target = event.target;
     if (!(target instanceof Element) || !target.closest('.canvas-item, .editor-toolbar, .sheet-item-tools, .table-floating-menu')) {
-        activeCanvasItemId.value = null;
+        clearCanvasSelection();
         activeCanvasTextEditor.value = null;
         selectedTableWrapper?.classList.remove('table-selected');
         selectedTableWrapper = null;
@@ -464,7 +538,22 @@ function handleCanvasOutsidePointerDown(event) {
         tableOutlinePosition.value = null;
     }
 }
+function clearCanvasSelection() {
+    activeCanvasItemId.value = null;
+    selectedCanvasItemIds.value = [];
+    selectedCanvasStrokeIds.value = [];
+}
 function selectCanvasItem(item, event) {
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+    if (additive) {
+        selectedCanvasItemIds.value = selectedCanvasItemIds.value.includes(item.id)
+            ? selectedCanvasItemIds.value.filter((id) => id !== item.id)
+            : [...selectedCanvasItemIds.value, item.id];
+    }
+    else if (!selectedCanvasItemIds.value.includes(item.id)) {
+        selectedCanvasItemIds.value = [item.id];
+        selectedCanvasStrokeIds.value = [];
+    }
     activeCanvasItemId.value = item.id;
     const canvasEditor = event.currentTarget instanceof HTMLElement
         ? event.currentTarget.querySelector('.canvas-item-editor[contenteditable="true"]')
@@ -484,12 +573,72 @@ function startCanvasDrag(item, event) {
         return;
     pushCanvasHistory();
     activeCanvasItemId.value = item.id;
+    if (selectionBounds.value && (selectedCanvasItemIds.value.length + selectedCanvasStrokeIds.value.length > 1)) {
+        dragState.value = {
+            group: true,
+            startX: event.clientX,
+            startY: event.clientY,
+            bounds: { ...selectionBounds.value },
+            items: canvasItems.value.filter((entry) => selectedCanvasItemIds.value.includes(entry.id)).map((entry) => ({
+                id: entry.id, x: entry.x, y: entry.y, w: entry.w, h: entry.h,
+            })),
+            strokes: canvasStrokes.value.filter((entry) => selectedCanvasStrokeIds.value.includes(entry.id)).map((entry) => ({
+                id: entry.id,
+                width: entry.width ?? 3,
+                points: (entry.points ?? []).map((point) => ({ ...point })),
+            })),
+        };
+        event.preventDefault();
+        return;
+    }
     dragState.value = {
         id: item.id,
         offsetX: (event.clientX - rect.left) / paperScale.value - item.x,
         offsetY: (event.clientY - rect.top) / paperScale.value - item.y,
     };
     event.preventDefault();
+}
+function startSelectionDrag(event) {
+    if (!selectionBounds.value)
+        return;
+    event.preventDefault();
+    event.stopPropagation();
+    pushCanvasHistory();
+    dragState.value = {
+        group: true,
+        startX: event.clientX,
+        startY: event.clientY,
+        bounds: { ...selectionBounds.value },
+        items: canvasItems.value.filter((entry) => selectedCanvasItemIds.value.includes(entry.id)).map((entry) => ({
+            id: entry.id, x: entry.x, y: entry.y, w: entry.w, h: entry.h,
+        })),
+        strokes: canvasStrokes.value.filter((entry) => selectedCanvasStrokeIds.value.includes(entry.id)).map((entry) => ({
+            id: entry.id,
+            width: entry.width ?? 3,
+            points: (entry.points ?? []).map((point) => ({ ...point })),
+        })),
+    };
+}
+function startSelectionResize(event) {
+    if (!selectionBounds.value)
+        return;
+    event.preventDefault();
+    event.stopPropagation();
+    pushCanvasHistory();
+    resizeState.value = {
+        group: true,
+        startX: event.clientX,
+        startY: event.clientY,
+        bounds: { ...selectionBounds.value },
+        items: canvasItems.value.filter((entry) => selectedCanvasItemIds.value.includes(entry.id)).map((entry) => ({
+            id: entry.id, x: entry.x, y: entry.y, w: entry.w, h: entry.h,
+        })),
+        strokes: canvasStrokes.value.filter((entry) => selectedCanvasStrokeIds.value.includes(entry.id)).map((entry) => ({
+            id: entry.id,
+            width: entry.width ?? 3,
+            points: (entry.points ?? []).map((point) => ({ ...point })),
+        })),
+    };
 }
 function startBodyCanvasDrag(event) {
     event.preventDefault();
@@ -611,14 +760,22 @@ function updateCanvasTableMenu(item, currentEditor) {
 function deleteCanvasItem(item) {
     pushCanvasHistory();
     canvasItems.value = canvasItems.value.filter((entry) => entry.id !== item.id);
+    selectedCanvasItemIds.value = selectedCanvasItemIds.value.filter((id) => id !== item.id);
     if (item.questionId)
         quizQuestions.value = quizQuestions.value.filter((question) => question.id !== item.questionId);
     if (activeCanvasItemId.value === item.id)
         activeCanvasItemId.value = null;
     scheduleSave();
 }
+function getSelectedCanvasItems() {
+    const selected = canvasItems.value.filter((item) => selectedCanvasItemIds.value.includes(item.id));
+    if (selected.length)
+        return selected;
+    const active = canvasItems.value.find((item) => item.id === activeCanvasItemId.value);
+    return active ? [active] : [];
+}
 function getSelectedCanvasItem() {
-    return canvasItems.value.find((item) => item.id === activeCanvasItemId.value);
+    return getSelectedCanvasItems()[0];
 }
 function copySelectedCanvasItem() {
     const item = getSelectedCanvasItem();
@@ -661,9 +818,85 @@ function pasteCanvasItem() {
     scheduleSave();
 }
 function deleteSelectedCanvasItem() {
-    const item = getSelectedCanvasItem();
-    if (item)
-        deleteCanvasItem(item);
+    const selectedItems = getSelectedCanvasItems();
+    const selectedStrokeIds = selectedCanvasStrokeIds.value;
+    if (!selectedItems.length && !selectedStrokeIds.length)
+        return;
+    pushCanvasHistory();
+    const selectedIds = new Set(selectedItems.map((item) => item.id));
+    const questionIds = new Set(selectedItems.map((item) => item.questionId).filter(Boolean));
+    canvasItems.value = canvasItems.value.filter((item) => !selectedIds.has(item.id));
+    canvasStrokes.value = canvasStrokes.value.filter((stroke) => !selectedStrokeIds.includes(stroke.id));
+    quizQuestions.value = quizQuestions.value.filter((question) => !questionIds.has(question.id));
+    selectedCanvasItemIds.value = [];
+    selectedCanvasStrokeIds.value = [];
+    activeCanvasItemId.value = null;
+    scheduleSave();
+}
+function openSelectionAiDialog() {
+    const textItems = getSelectedCanvasItems().filter((item) => ['text', 'quote', 'code', 'table'].includes(item.type));
+    const text = textItems
+        .map((item) => item.richContent ? textFromDocument(item.richContent) : item.content)
+        .filter((content) => typeof content === 'string' && content.trim())
+        .join('\n\n');
+    if (!text.trim())
+        return;
+    selectionAiSourceIds.value = textItems.map((item) => item.id);
+    selectionAiText.value = text;
+    selectionAiInstruction.value = '';
+    selectionAiResult.value = '';
+    selectionAiMode.value = 'polish';
+    selectionAiError.value = '';
+    selectionAiDialogOpen.value = true;
+}
+async function generateSelectionAi() {
+    if (selectionAiBusy.value || !selectionAiText.value.trim())
+        return;
+    selectionAiBusy.value = true;
+    selectionAiError.value = '';
+    selectionAiResult.value = '';
+    try {
+        selectionAiResult.value = await editSelectedText(
+            selectionAiText.value,
+            selectionAiInstruction.value,
+            selectionAiMode.value,
+        );
+    }
+    catch (error) {
+        selectionAiError.value = error instanceof Error ? error.message : '選択範囲のAI編集に失敗しました。';
+    }
+    finally {
+        selectionAiBusy.value = false;
+    }
+}
+function applySelectionAi() {
+    if (!selectionAiResult.value.trim())
+        return;
+    const source = canvasItems.value.filter((item) => selectionAiSourceIds.value.includes(item.id));
+    const canReplace = selectionAiMode.value === 'polish' && source.length === 1;
+    pushCanvasHistory();
+    if (canReplace) {
+        source[0].content = selectionAiResult.value;
+        delete source[0].richContent;
+        activeCanvasItemId.value = source[0].id;
+        selectedCanvasItemIds.value = [source[0].id];
+    }
+    else {
+        const bounds = selectionBounds.value;
+        const item = createCanvasItem('text', {
+            x: clamp((bounds?.x ?? 24) + 24, 0, 730 - 300),
+            y: clamp((bounds?.y ?? 24) + (bounds?.h ?? 0) + 20, 0, paperSheetHeight.value - 160),
+            w: 300,
+            h: 180,
+            content: selectionAiResult.value,
+        });
+        canvasItems.value.push(item);
+        activeCanvasItemId.value = item.id;
+        selectedCanvasItemIds.value = [item.id];
+        selectedCanvasStrokeIds.value = [];
+    }
+    selectionAiDialogOpen.value = false;
+    scheduleSave();
 }
 function changeSelectedCanvasLayer(direction) {
     const item = getSelectedCanvasItem();
@@ -723,6 +956,21 @@ function isPreviewQuizCorrect(question) {
 function submitPreviewQuiz(question) {
     getPreviewQuizResponse(question).submitted = true;
 }
+function openVideoDialog() {
+    videoUrlInput.value = '';
+    videoError.value = '';
+    videoDialogOpen.value = true;
+}
+function insertVideo() {
+    try {
+        const content = normalizeVideoUrl(videoUrlInput.value);
+        addCanvasItem('video', { content });
+        videoDialogOpen.value = false;
+    }
+    catch (error) {
+        videoError.value = error instanceof Error ? error.message : '動画URLを確認してください。';
+    }
+}
 function applyBodyTextStyle(attribute, event) {
     const input = event.target;
     if (attribute === 'fontSize') {
@@ -778,6 +1026,34 @@ function distanceToSegment(point, start, end) {
         return Math.hypot(point.x - start.x, point.y - start.y);
     const ratio = clamp(((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSquared, 0, 1);
     return Math.hypot(point.x - (start.x + ratio * dx), point.y - (start.y + ratio * dy));
+}
+function isPointInPolygon(point, polygon) {
+    let inside = false;
+    for (let index = 0, previous = polygon.length - 1; index < polygon.length; previous = index, index += 1) {
+        const currentPoint = polygon[index];
+        const previousPoint = polygon[previous];
+        const crosses = (currentPoint.y > point.y) !== (previousPoint.y > point.y)
+            && point.x < (previousPoint.x - currentPoint.x) * (point.y - currentPoint.y) / (previousPoint.y - currentPoint.y) + currentPoint.x;
+        if (crosses)
+            inside = !inside;
+    }
+    return inside;
+}
+function selectLassoArea(points) {
+    if (points.length < 3) {
+        selectedCanvasItemIds.value = [];
+        selectedCanvasStrokeIds.value = [];
+        activeCanvasItemId.value = null;
+        return;
+    }
+    selectedCanvasItemIds.value = canvasItems.value
+        .filter((item) => isPointInPolygon({ x: item.x + item.w / 2, y: item.y + item.h / 2 }, points))
+        .map((item) => item.id);
+    selectedCanvasStrokeIds.value = canvasStrokes.value
+        .filter((stroke) => (stroke.points ?? []).some((point) => isPointInPolygon(point, points)))
+        .map((stroke) => stroke.id);
+    activeCanvasItemId.value = selectedCanvasItemIds.value[0] ?? null;
+    activeCanvasTextEditor.value = null;
 }
 function eraseCanvasAt(point, eraseObjects) {
     if (eraseObjects) {
@@ -836,6 +1112,17 @@ function beginCanvasPointer(event) {
             canvasSurface.value?.setPointerCapture(event.pointerId);
             return;
         }
+    }
+    if (activeTool.value === 'lasso') {
+        const point = getCanvasPoint(event);
+        if (!point)
+            return;
+        event.preventDefault();
+        event.stopPropagation();
+        canvasSurface.value?.setPointerCapture(event.pointerId);
+        lassoPath.value = [point];
+        canvasPointerState.value = { pointerId: event.pointerId, kind: 'lasso', points: lassoPath.value };
+        return;
     }
     if (activeTool.value === 'select' || canvasPointerState.value)
         return;
@@ -989,6 +1276,35 @@ const editor = useEditor({
 const formattingEditor = computed(() => activeCanvasTextEditor.value);
 const tags = computed(() => tagsInput.value.split(',').map((tag) => tag.trim()).filter(Boolean));
 const paperSheetHeight = computed(() => Math.max(830, ...canvasItems.value.map((item) => item.y + item.h + 58), ...canvasStrokes.value.flatMap((stroke) => (stroke.points ?? []).map((point) => point.y + 58))));
+const selectionBounds = computed(() => {
+    const items = canvasItems.value.filter((item) => selectedCanvasItemIds.value.includes(item.id));
+    const strokes = canvasStrokes.value.filter((stroke) => selectedCanvasStrokeIds.value.includes(stroke.id));
+    if (items.length + strokes.length < 2 && strokes.length === 0)
+        return null;
+    const bounds = [];
+    for (const item of items)
+        bounds.push({ left: item.x, top: item.y, right: item.x + item.w, bottom: item.y + item.h });
+    for (const stroke of strokes) {
+        const points = stroke.points ?? [];
+        if (!points.length)
+            continue;
+        const margin = Math.max(4, (stroke.width ?? 3) / 2);
+        bounds.push({
+            left: Math.min(...points.map((point) => point.x)) - margin,
+            top: Math.min(...points.map((point) => point.y)) - margin,
+            right: Math.max(...points.map((point) => point.x)) + margin,
+            bottom: Math.max(...points.map((point) => point.y)) + margin,
+        });
+    }
+    if (!bounds.length)
+        return null;
+    const left = Math.max(0, Math.min(...bounds.map((bound) => bound.left)));
+    const top = Math.max(0, Math.min(...bounds.map((bound) => bound.top)));
+    const right = Math.min(730, Math.max(...bounds.map((bound) => bound.right)));
+    const bottom = Math.min(paperSheetHeight.value, Math.max(...bounds.map((bound) => bound.bottom)));
+    return { x: left, y: top, w: Math.max(1, right - left), h: Math.max(1, bottom - top) };
+});
+const hasSelectedText = computed(() => getSelectedCanvasItems().some((item) => ['text', 'quote', 'code', 'table'].includes(item.type) && (item.content || item.richContent)));
 const previewPaperHeight = computed(() => paperSheetHeight.value + previewCanvasOffsetY.value);
 const paperFrameStyle = computed(() => ({
     '--paper-content-height': `${preview.value ? previewPaperHeight.value : paperSheetHeight.value}px`,
@@ -1044,7 +1360,7 @@ onMounted(async () => {
                 canvasStrokes.value = Array.isArray(existing.canvas?.strokes) ? existing.canvas.strokes : [];
                 const tools = existing.canvas?.tools;
                 if (tools) {
-                    const validTools = ['select', 'pen', 'highlighter', 'eraser', 'object-eraser', 'shape-rectangle', 'shape-ellipse'];
+                    const validTools = ['select', 'lasso', 'pen', 'highlighter', 'eraser', 'object-eraser', 'shape-rectangle', 'shape-ellipse'];
                     activeTool.value = validTools.includes(tools.activeTool) ? tools.activeTool : 'pen';
                     penColor.value = /^#[\da-f]{6}$/i.test(tools.penColor) ? tools.penColor : '#7f6658';
                     penWidth.value = Number.isFinite(tools.penWidth) ? clamp(tools.penWidth, 0.5, 30) : 3;
@@ -1396,6 +1712,7 @@ onBeforeUnmount(() => {
           <div class="editor-toolbar-wrap">
             <div class="editor-toolbar">
               <button title="選択・移動" :class="{ selected: activeTool === 'select' }" @click="activeTool = 'select'"><MousePointer2 :size="17" /></button>
+              <button title="投げ縄で複数選択" :class="{ selected: activeTool === 'lasso' }" @click="activeTool = 'lasso'"><MousePointer2 :size="17" /></button>
               <button title="ペン" :class="{ selected: activeTool === 'pen' }" @click="activeTool = 'pen'"><Pencil :size="17" /></button>
               <button title="蛍光ペン" :class="{ selected: activeTool === 'highlighter' }" @click="activeTool = 'highlighter'"><Highlighter :size="17" /></button>
               <button title="ストローク消しゴム" :class="{ selected: activeTool === 'eraser' }" @click="activeTool = 'eraser'"><Eraser :size="17" /></button>
@@ -1441,13 +1758,15 @@ onBeforeUnmount(() => {
             <button @click="addCanvasItem('shape', 'line')">線</button>
             <button @click="activeTool = 'pen'"><Pencil :size="13" />手書き</button>
             <button title="画像をキャンバスに追加" @click="fileInput?.click()"><ImagePlus :size="13" />画像</button>
+            <button title="YouTube、Vimeo、動画URLを追加" @click="openVideoDialog">動画</button>
             <button @click="addCanvasItem('code')"><Code2 :size="13" />コード</button>
             <button @click="addCanvasItem('quote')">吹き出し</button>
             <button @click="addQuizQuestion"><Sparkles :size="13" />クイズ</button>
             <button title="選択中の要素をコピー" :disabled="!getSelectedCanvasItem()" @click="copySelectedCanvasItem"><Copy :size="13" />コピー</button>
             <button title="選択中の要素を切り取り" :disabled="!getSelectedCanvasItem()" @click="cutSelectedCanvasItem"><Scissors :size="13" />切り取り</button>
             <button title="要素を貼り付け" :disabled="!canvasClipboard" @click="pasteCanvasItem"><ClipboardPaste :size="13" />貼り付け</button>
-            <button title="選択中の要素を削除" :disabled="!getSelectedCanvasItem()" @click="deleteSelectedCanvasItem"><X :size="13" />削除</button>
+            <button title="選択した要素を削除" :disabled="!getSelectedCanvasItem() && !selectedCanvasStrokeIds.length" @click="deleteSelectedCanvasItem"><X :size="13" />削除</button>
+            <button title="選択したテキストだけをAIで整形・提案" :disabled="!hasSelectedText" @click="openSelectionAiDialog"><Sparkles :size="13" />選択部分AI</button>
             <button title="選択中の要素を最前面へ" :disabled="!getSelectedCanvasItem()" @click="changeSelectedCanvasLayer('front')">最前面</button>
             <button title="選択中の要素を最背面へ" :disabled="!getSelectedCanvasItem()" @click="changeSelectedCanvasLayer('back')">最背面</button>
             <button title="独立した表を追加" @mousedown.prevent @click="addTable"><Table2 :size="13" />表</button>
@@ -1461,8 +1780,11 @@ onBeforeUnmount(() => {
           <div class="canvas-scroll">
             <div v-if="!preview" class="paper-sheet-frame" :style="paperFrameStyle">
             <div ref="paperSheet" class="paper-sheet" :class="`canvas-background-${canvasPattern}`" :style="paperStyle">
-              <div ref="canvasSurface" class="canvas-surface paper-canvas" :class="`tool-${activeTool}`" @pointerdown.capture="beginCanvasPointer" @pointerdown.self="activeCanvasItemId = null">
-                <CanvasInk :strokes="canvasStrokes" :height="paperSheetHeight" />
+              <div ref="canvasSurface" class="canvas-surface paper-canvas" :class="`tool-${activeTool}`" @pointerdown.capture="beginCanvasPointer" @pointerdown.self="clearCanvasSelection">
+                <CanvasInk :strokes="canvasStrokes" :selected-stroke-ids="selectedCanvasStrokeIds" :height="paperSheetHeight" />
+                <svg v-if="lassoPath.length" class="canvas-lasso-preview" :viewBox="`0 0 730 ${paperSheetHeight}`" preserveAspectRatio="none" aria-hidden="true">
+                  <polyline :points="lassoPath.map((point) => `${point.x},${point.y}`).join(' ')" />
+                </svg>
                 <div v-if="tableOutlinePosition" class="table-selection-outline" :style="{ left: `${tableOutlinePosition.left}px`, top: `${tableOutlinePosition.top}px`, width: `${tableOutlinePosition.width}px`, height: `${tableOutlinePosition.height}px` }" aria-hidden="true"></div>
                 <div v-if="tableMenuPosition" class="table-floating-menu" :style="{ left: `${tableMenuPosition.left}px`, top: `${tableMenuPosition.top}px` }" aria-label="表の編集" @pointerdown.stop>
                   <button type="button" title="行を上に追加" @pointerdown.prevent @click="selectedTableEditor?.chain().focus().addRowBefore().run()">行＋上</button>
@@ -1475,7 +1797,15 @@ onBeforeUnmount(() => {
                   <label title="選択セルの枠線の太さ">枠<input type="number" min="0" max="20" value="1" @pointerdown.stop @change="selectedTableEditor?.chain().focus().setCellAttribute('borderWidth', Number(($event.target).value)).run()" />px</label>
                   <button type="button" title="表を削除" @pointerdown.prevent @click="selectedTableEditor?.chain().focus().deleteTable().run()">表－</button>
                 </div>
-                <div v-for="(item, index) in canvasItems" :key="item.id" class="canvas-item" :class="[`canvas-item-${item.type}`, `canvas-shape-${item.shape ?? 'rectangle'}`, { selected: activeCanvasItemId === item.id }]" :style="{ left: `${item.x}px`, top: `${item.y}px`, width: `${item.w}px`, height: `${item.h}px`, zIndex: item.zIndex ?? index + 1 }" @pointerdown="selectCanvasItem(item, $event)">
+                <div v-if="selectionBounds" class="canvas-selection-group" :style="{ left: `${selectionBounds.x}px`, top: `${selectionBounds.y}px`, width: `${selectionBounds.w}px`, height: `${selectionBounds.h}px` }">
+                  <div class="canvas-selection-group-header" @pointerdown="startSelectionDrag">
+                    <span>選択 {{ selectedCanvasItemIds.length + selectedCanvasStrokeIds.length }} 件 · ドラッグで移動</span>
+                    <button type="button" :disabled="!hasSelectedText" @pointerdown.stop @click="openSelectionAiDialog">選択部分AI</button>
+                    <button type="button" @pointerdown.stop @click="deleteSelectedCanvasItem">削除</button>
+                  </div>
+                  <button type="button" class="canvas-selection-resize-handle" aria-label="選択範囲の拡大・縮小" @pointerdown="startSelectionResize"></button>
+                </div>
+                <div v-for="(item, index) in canvasItems" :key="item.id" class="canvas-item" :class="[`canvas-item-${item.type}`, `canvas-shape-${item.shape ?? 'rectangle'}`, { selected: selectedCanvasItemIds.includes(item.id) || activeCanvasItemId === item.id }]" :style="{ left: `${item.x}px`, top: `${item.y}px`, width: `${item.w}px`, height: `${item.h}px`, zIndex: item.zIndex ?? index + 1 }" @pointerdown="selectCanvasItem(item, $event)">
                   <div v-if="activeCanvasItemId === item.id" class="canvas-item-header" @pointerdown.stop="startCanvasDrag(item, $event)">
                     <span title="ドラッグで位置を調整" aria-label="ドラッグで位置を調整">⠿</span>
                     <template v-if="item.type === 'shape'">
@@ -1495,6 +1825,7 @@ onBeforeUnmount(() => {
                       <label title="手書きのインク色"><span>インク</span><input v-model="item.color" type="color" aria-label="手書きのインク色" @pointerdown.stop /></label>
                       <label title="手書きの太さ（px）"><span>太さ</span><input v-model.number="item.strokeWidth" type="number" min="0.5" max="30" step="0.5" aria-label="手書きのインクの太さ（ピクセル）" @pointerdown.stop /></label>
                     </template>
+                    <label v-else-if="item.type === 'video'" title="動画のURL"><span>URL</span><input v-model="item.content" type="url" aria-label="動画のURL" @pointerdown.stop /></label>
                     <label title="重なり順"><span>前後</span><input v-model.number="item.zIndex" type="number" step="1" aria-label="要素の重なり順" @pointerdown.stop /></label>
                     <button type="button" class="canvas-item-delete" @pointerdown.stop @click="deleteCanvasItem(item)">削除</button>
                   </div>
@@ -1503,6 +1834,11 @@ onBeforeUnmount(() => {
                   <div v-else-if="item.type === 'code'" class="canvas-code-preview" :style="{ color: item.textColor || '#efede5', fontSize: `${item.fontSize ?? 14}px` }">{{ item.content }}</div>
                   <img v-else-if="item.type === 'image' && item.content" class="canvas-image-preview" :src="item.content" :alt="item.alt || ''" />
                   <div v-else-if="item.type === 'image'" class="canvas-image-placeholder">画像URLを設定</div>
+                  <div v-else-if="item.type === 'video'" class="canvas-video-frame">
+                    <video v-if="getVideoSource(item.content)?.kind === 'video'" :src="getVideoSource(item.content).src" controls preload="metadata"></video>
+                    <iframe v-else-if="getVideoSource(item.content)?.kind === 'embed'" :src="getVideoSource(item.content).src" title="埋め込み動画" loading="lazy" allow="fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation" allowfullscreen></iframe>
+                    <div v-else class="canvas-video-placeholder">有効な動画URLを入力してください</div>
+                  </div>
                   <svg v-else-if="item.type === 'shape'" class="canvas-shape" :style="{ stroke: item.color || '#b96c50', fill: item.fillColor || 'rgba(198,111,81,.08)', strokeWidth: item.strokeWidth ?? 2 }" viewBox="0 0 160 100" preserveAspectRatio="none" aria-hidden="true">
                     <rect v-if="item.shape === 'rectangle'" x="12" y="12" width="136" height="76" :rx="item.cornerRadius ?? 8" />
                     <ellipse v-else-if="item.shape === 'ellipse'" cx="80" cy="50" rx="66" ry="36" />
@@ -1529,7 +1865,7 @@ onBeforeUnmount(() => {
                     <input v-else v-model="getQuizQuestion(item).answerText" class="canvas-quiz-short-answer" placeholder="答えを入力" />
                     <input v-model="getQuizQuestion(item).explanation" class="canvas-quiz-explanation" placeholder="解説（任意）" />
                   </div>
-                  <template v-if="activeCanvasItemId === item.id">
+                  <template v-if="activeCanvasItemId === item.id && !selectionBounds">
                     <span v-for="corner in ['nw', 'ne', 'sw', 'se']" :key="corner" class="canvas-resize-handle" :class="`resize-${corner}`" :aria-label="`サイズ変更 ${corner}`" @pointerdown="startCanvasResize(item, corner, $event)"></span>
                   </template>
                 </div>
@@ -1568,6 +1904,10 @@ onBeforeUnmount(() => {
               <pre v-else-if="item.type === 'code'">{{ item.content }}</pre>
               <img v-else-if="item.type === 'image' && item.content" class="canvas-image-preview" :src="item.content" :alt="item.alt || ''" />
               <div v-else-if="item.type === 'image'" class="reader-canvas-placeholder">{{ item.content || '画像' }}</div>
+              <div v-else-if="item.type === 'video'" class="canvas-video-frame">
+                <video v-if="getVideoSource(item.content)?.kind === 'video'" :src="getVideoSource(item.content).src" controls preload="metadata"></video>
+                <iframe v-else-if="getVideoSource(item.content)?.kind === 'embed'" :src="getVideoSource(item.content).src" title="埋め込み動画" loading="lazy" allow="fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation" allowfullscreen></iframe>
+              </div>
               <svg v-else-if="item.type === 'shape'" class="canvas-shape" :style="{ stroke: item.color || '#b96c50', fill: item.fillColor || 'rgba(198,111,81,.08)', strokeWidth: item.strokeWidth ?? 2 }" viewBox="0 0 160 100" preserveAspectRatio="none" aria-hidden="true">
                 <rect v-if="item.shape === 'rectangle'" x="12" y="12" width="136" height="76" :rx="item.cornerRadius ?? 8" />
                 <ellipse v-else-if="item.shape === 'ellipse'" cx="80" cy="50" rx="66" ry="36" />
@@ -1606,6 +1946,53 @@ onBeforeUnmount(() => {
         </div>
         <div class="reader-end"><span>✳</span><p>最後まで読んでいただき、ありがとうございます。</p></div>
       </article>
+    </div>
+
+    <div v-if="videoDialogOpen" class="suggestion-modal-backdrop" role="dialog" aria-modal="true" aria-label="動画を追加" @click.self="videoDialogOpen = false">
+      <form class="suggestion-modal media-insert-modal" @submit.prevent="insertVideo">
+        <button type="button" class="modal-close" aria-label="閉じる" @click="videoDialogOpen = false"><X :size="18" /></button>
+        <div class="eyebrow"><span class="eyebrow-line"></span>動画を追加</div>
+        <h2>動画URL</h2>
+        <p>YouTube、Vimeo、HTTPSの動画ファイルURLを指定できます。</p>
+        <input v-model="videoUrlInput" type="url" required autofocus placeholder="https://youtu.be/..." aria-label="動画URL" />
+        <p v-if="videoError" class="suggestion-error" role="alert">{{ videoError }}</p>
+        <div class="suggestion-actions">
+          <button type="button" class="button" @click="videoDialogOpen = false">キャンセル</button>
+          <button type="submit" class="button button-primary">キャンバスに追加</button>
+        </div>
+      </form>
+    </div>
+
+    <div v-if="selectionAiDialogOpen" class="suggestion-modal-backdrop" role="dialog" aria-modal="true" aria-label="選択範囲をAIで編集" @click.self="selectionAiDialogOpen = false">
+      <div class="suggestion-modal selection-ai-modal">
+        <button type="button" class="modal-close" aria-label="閉じる" @click="selectionAiDialogOpen = false"><X :size="18" /></button>
+        <div class="eyebrow"><span class="eyebrow-line"></span>選択範囲だけをAIで処理</div>
+        <h2>文章を整形・提案</h2>
+        <p>キャンバスで選択したテキストだけを送信します。結果を確認してから適用できます。</p>
+        <label class="selection-ai-label">処理
+          <select v-model="selectionAiMode" :disabled="selectionAiBusy">
+            <option value="polish">文章を整える</option>
+            <option value="suggest">改善案を提案する</option>
+          </select>
+        </label>
+        <label class="selection-ai-label">追加指示（任意・文体や対象読者など）
+          <textarea v-model="selectionAiInstruction" rows="2" maxlength="1000" :disabled="selectionAiBusy" placeholder="例：初心者向けに、やさしい口調で"></textarea>
+        </label>
+        <div class="selection-ai-source"><b>送信する選択範囲</b><p>{{ selectionAiText }}</p></div>
+        <p v-if="selectionAiError" class="suggestion-error" role="alert">{{ selectionAiError }}</p>
+        <button type="button" class="button button-primary selection-ai-generate" :disabled="selectionAiBusy" @click="generateSelectionAi">
+          <Sparkles :size="14" />{{ selectionAiBusy ? '生成中…' : selectionAiMode === 'polish' ? '選択範囲を整形' : '選択範囲の提案を作成' }}
+        </button>
+        <label v-if="selectionAiResult" class="selection-ai-label">AIの結果（編集してから適用できます）
+          <textarea v-model="selectionAiResult" rows="8"></textarea>
+        </label>
+        <div v-if="selectionAiResult" class="suggestion-actions">
+          <button type="button" class="button" @click="selectionAiDialogOpen = false">適用せず閉じる</button>
+          <button type="button" class="button button-primary" @click="applySelectionAi">
+            {{ selectionAiMode === 'polish' && selectionAiSourceIds.length === 1 ? '選択内容を置き換える' : '結果を新しいテキストとして追加' }}
+          </button>
+        </div>
+      </div>
     </div>
 
     <div v-if="suggestionBusy || suggestion || suggestionError" class="suggestion-modal-backdrop" role="dialog" aria-modal="true" aria-label="AI図解提案">

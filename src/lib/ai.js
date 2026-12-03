@@ -45,3 +45,27 @@ export async function generateDiagramSuggestion(sceneGraph, revision) {
         throw new Error(result.error || '図解の提案を生成できませんでした。');
     return result;
 }
+
+export async function editSelectedText(content, instruction, mode) {
+    if (!supabase)
+        throw new Error('選択範囲のAI編集にはSupabaseの設定とログインが必要です。');
+    const { data: { session }, error } = await supabase.auth.getSession();
+    if (error)
+        throw error;
+    if (!session)
+        throw new Error('選択範囲をAI編集するにはログインしてください。');
+    const response = await fetch('/api/edit-selection', {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${session.access_token}`,
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ content, instruction, mode }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok)
+        throw new Error(result.error || '選択範囲をAI編集できませんでした。');
+    if (typeof result.text !== 'string' || !result.text.trim())
+        throw new Error('AIから有効な文章が返されませんでした。');
+    return result.text.trim();
+}

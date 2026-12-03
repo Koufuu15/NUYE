@@ -6,6 +6,7 @@ import StarterKit from '@tiptap/starter-kit';
 import Image from '@tiptap/extension-image';
 import { getArticle, listArticles } from '../lib/articles';
 import { markdownToHtml } from '../lib/markdown';
+import { getVideoSource } from '../lib/video';
 import { EditableTable, StyledTableCell, StyledTableHeader, StyledTableRow } from '../lib/tableExtensions';
 import { HighlightMark, TextStyleMark, UnderlineMark } from '../lib/textStyle';
 import { recordRecentArticle } from '../lib/userLibrary';
@@ -199,6 +200,10 @@ function isQuizCorrect(question) {
         <pre v-else-if="item.type === 'code'">{{ item.content }}</pre>
         <img v-else-if="item.type === 'image' && item.content" class="canvas-image-preview" :src="item.content" :alt="item.alt || ''" />
         <div v-else-if="item.type === 'image'" class="reader-canvas-placeholder">{{ item.content }}</div>
+        <div v-else-if="item.type === 'video' && getVideoSource(item.content)" class="canvas-video-frame">
+          <video v-if="getVideoSource(item.content)?.kind === 'video'" :src="getVideoSource(item.content).src" controls preload="metadata"></video>
+          <iframe v-else-if="getVideoSource(item.content)?.kind === 'embed'" :src="getVideoSource(item.content).src" title="埋め込み動画" loading="lazy" allow="fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation" allowfullscreen></iframe>
+        </div>
         <svg v-else-if="item.type === 'shape'" class="canvas-shape" :style="{ stroke: item.color || '#b96c50', fill: item.fillColor || 'rgba(198,111,81,.08)', strokeWidth: item.strokeWidth ?? 2 }" viewBox="0 0 160 100" preserveAspectRatio="none" aria-hidden="true">
           <rect v-if="item.shape === 'rectangle'" x="12" y="12" width="136" height="76" :rx="item.cornerRadius ?? 8" />
           <ellipse v-else-if="item.shape === 'ellipse'" cx="80" cy="50" rx="66" ry="36" />

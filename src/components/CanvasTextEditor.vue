@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount } from 'vue';
+import { onBeforeUnmount, watch } from 'vue';
 import { useEditor, EditorContent } from '@tiptap/vue-3';
 import StarterKit from '@tiptap/starter-kit';
 import Image from '@tiptap/extension-image';
@@ -41,6 +41,10 @@ const editor = useEditor({
     onUpdate: ({ editor: currentEditor }) => {
         props.item.richContent = currentEditor.getJSON();
     },
+});
+watch(() => props.item.content, (content) => {
+    if (editor.value && !props.item.richContent)
+        editor.value.commands.setContent(markdownToHtml(content ?? ''));
 });
 onBeforeUnmount(() => editor.value?.destroy());
 function handlePointerDown(event) {
