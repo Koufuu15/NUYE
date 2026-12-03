@@ -109,6 +109,7 @@ const dragState = ref(null);
 const resizeState = ref(null);
 const activeDrawingId = ref(null);
 const activeTool = ref('pen');
+const drawModeActive = ref(false);
 const lassoPath = ref([]);
 const videoDialogOpen = ref(false);
 const videoUrlInput = ref('');
@@ -128,8 +129,17 @@ const canvasBackground = ref('#fffdfa');
 const canvasPattern = ref('plain');
 const inkPalette = ['#292724', '#7f6658', '#c76f51', '#3d75a5', '#57906f', '#8d5fa6'];
 const canvasPointerState = ref(null);
+const expandedInputMode = ref('pen');
+const expandedShape = ref('rectangle');
+const expandedText = ref('');
+const expandedInputState = ref(null);
+const expandedTextPosition = ref({ x: 24, y: 24 });
+const lassoBounds = ref(null);
+const expandedInputOpen = ref(false);
+const expandedInputSurface = ref();
 const touchPoints = new Map();
 let pinchGesture = null;
+let canvasTapCluster = [];
 const highlightColor = ref('#fff176');
 let saveTimer;
 let paperResizeObserver;
@@ -173,6 +183,11 @@ function handleEditorKeydown(event) {
     const target = event.target;
     if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]'))
         return;
+    if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'd') {
+        event.preventDefault();
+        toggleDrawMode();
+        return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
         event.preventDefault();
         if (event.shiftKey)
@@ -210,8 +225,19 @@ function handleEditorKeydown(event) {
         deleteSelectedCanvasItem();
     }
     else if (event.key === 'Escape') {
+        if (drawModeActive.value)
+            toggleDrawMode(false);
         activeTool.value = 'select';
     }
+}
+function toggleDrawMode(enabled = !drawModeActive.value) {
+    if (drawModeActive.value === enabled)
+        return;
+    drawModeActive.value = enabled;
+    if (enabled)
+        activeTool.value = 'pen';
+    else if (canvasPointerState.value?.kind === 'continuous-pen')
+        stopPointerDrag({ pointerId: canvasPointerState.value.pointerId });
 }
 function clamp(value, min, max) {
     return Math.min(Math.max(value, min), max);
@@ -238,7 +264,14 @@ function handlePointerMove(event) {
         }
         return;
     }
-    if (canvasPointerState.value?.pointerId === event.pointerId) {
+    if (canvasPointerState.value?.kind === 'continuous-pen') {
+        const rect = canvasSurface.value?.getBoundingClientRect();
+        if (!rect || event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
+            stopPointerDrag({ pointerId: canvasPointerState.value.pointerId });
+            return;
+        }
+    }
+    if (canvasPointerState.value && canvasPointerState.value.pointerId === event.pointerId) {
         const state = canvasPointerState.value;
         const point = getCanvasPoint(event);
         if (!point)
@@ -248,10 +281,11 @@ function handlePointerMove(event) {
             if (Math.hypot(point.x - previous.x, point.y - previous.y) >= 3)
                 state.points.push(point);
         }
-        else if (state.kind === 'pen' || state.kind === 'highlighter') {
+        else if (state.kind === 'pen' || state.kind === 'highlighter' || state.kind === 'continuous-pen') {
+            const stabilized = stabilizePoint(point, state.stroke.points[state.stroke.points.length - 1], 0.32);
             const previous = state.stroke.points[state.stroke.points.length - 1];
-            if (Math.hypot(point.x - previous.x, point.y - previous.y) >= 1)
-                state.stroke.points.push(point);
+            if (Math.hypot(stabilized.x - previous.x, stabilized.y - previous.y) >= 0.25)
+                state.stroke.points.push(stabilized);
         }
         else if (state.kind === 'eraser') {
             eraseCanvasAt(point, false);
@@ -270,6 +304,71 @@ function handlePointerMove(event) {
         }
         return;
     }
+    if (expandedInputState.value?.pointerId === event.pointerId) {
+        const point = getExpandedInputPoint(event);
+        if (!point)
+            return;
+        const state = expandedInputState.value;
+        if (state.kind === 'pen') {
+            const stabilized = stabilizePoint(point, state.stroke.points[state.stroke.points.length - 1], 0.32);
+            const previous = state.stroke.points[state.stroke.points.length - 1];
+            if (Math.hypot(stabilized.x - previous.x, stabilized.y - previous.y) >= 0.25)
+                state.stroke.points.push(stabilized);
+        }
+        else if (state.kind === 'edit') {
+            const bounds = lassoBounds.value;
+            const item = canvasItems.value.find((entry) => entry.id === state.itemId);
+            if (!bounds || !item)
+                return;
+            const startX = bounds.x + state.start.x / 365 * bounds.w;
+            const startY = bounds.y + state.start.y / 100 * bounds.h;
+            const currentX = bounds.x + point.x / 365 * bounds.w;
+            const currentY = bounds.y + point.y / 100 * bounds.h;
+            if (state.action === 'resize') {
+                item.w = clamp(state.original.w + currentX - startX, 40, bounds.x + bounds.w - state.original.x);
+                item.h = clamp(state.original.h + currentY - startY, 36, bounds.y + bounds.h - state.original.y);
+            }
+            else {
+                item.x = clamp(state.original.x + currentX - startX, bounds.x, bounds.x + bounds.w - item.w);
+                item.y = clamp(state.original.y + currentY - startY, bounds.y, bounds.y + bounds.h - item.h);
+            }
+        }
+        else {
+            state.end = point;
+        }
+        return;
+    }
+    if (drawModeActive.value && event.pointerType === 'mouse') {
+        const point = getCanvasPoint(event);
+        const rect = canvasSurface.value?.getBoundingClientRect();
+        if (!point || !rect || event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
+            if (canvasPointerState.value?.kind === 'continuous-pen')
+                stopPointerDrag({ pointerId: canvasPointerState.value.pointerId });
+            return;
+        }
+        if (!canvasPointerState.value) {
+            pushCanvasHistory();
+            const stroke = {
+                id: crypto.randomUUID(),
+                color: penColor.value,
+                width: penWidth.value,
+                opacity: inkOpacity.value,
+                points: [point],
+            };
+            canvasStrokes.value.push(stroke);
+            canvasPointerState.value = { pointerId: event.pointerId, kind: 'continuous-pen', stroke };
+        }
+        else if (canvasPointerState.value.kind === 'continuous-pen') {
+            const state = canvasPointerState.value;
+            const stabilized = stabilizePoint(point, state.stroke.points[state.stroke.points.length - 1], 0.32);
+            const previous = state.stroke.points[state.stroke.points.length - 1];
+            if (Math.hypot(stabilized.x - previous.x, stabilized.y - previous.y) >= 0.25)
+                state.stroke.points.push(stabilized);
+        }
+        return;
+    }
+    if (expandedInputState.value)
+        return;
     if (resizeState.value && canvasSurface.value) {
         const state = resizeState.value;
         if (state.group) {
@@ -361,7 +460,7 @@ function stopPointerDrag(event) {
     touchPoints.delete(event.pointerId);
     if (pinchGesture?.pointerIds.includes(event.pointerId))
         pinchGesture = null;
-    if (canvasPointerState.value?.pointerId === event.pointerId) {
+    if (canvasPointerState.value && canvasPointerState.value.pointerId === event.pointerId) {
         const state = canvasPointerState.value;
         canvasPointerState.value = null;
         if (state.kind === 'lasso') {
@@ -370,6 +469,18 @@ function stopPointerDrag(event) {
             activeTool.value = 'select';
         }
         else {
+            if (state.kind === 'pen' && state.stroke.points.length === 1) {
+                const point = state.stroke.points[0];
+                const tap = { id: state.stroke.id, x: point.x, y: point.y, time: Date.now() };
+                const previousTap = canvasTapCluster[canvasTapCluster.length - 1];
+                if (previousTap && tap.time - previousTap.time < 500 && Math.hypot(point.x - previousTap.x, point.y - previousTap.y) < 14)
+                    canvasTapCluster.push(tap);
+                else
+                    canvasTapCluster = [tap];
+            }
+            else {
+                canvasTapCluster = [];
+            }
             canvasRevision.value += 1;
             scheduleSave();
         }
@@ -382,6 +493,182 @@ function stopPointerDrag(event) {
     dragState.value = null;
     resizeState.value = null;
     activeDrawingId.value = null;
+}
+function stabilizePoint(point, previous, amount) {
+    return {
+        ...point,
+        x: previous.x + (point.x - previous.x) * amount,
+        y: previous.y + (point.y - previous.y) * amount,
+        pressure: previous.pressure + (point.pressure - previous.pressure) * amount,
+    };
+}
+function getExpandedInputPoint(event) {
+    const rect = expandedInputSurface.value?.getBoundingClientRect();
+    if (!rect || !rect.width || !rect.height)
+        return null;
+    return {
+        x: clamp((event.clientX - rect.left) / rect.width * 365, 0, 365),
+        y: clamp((event.clientY - rect.top) / rect.height * 100, 0, 100),
+        pressure: event.pressure > 0 ? event.pressure : 0.5,
+        timestamp: event.timeStamp,
+    };
+}
+function beginExpandedInput(event) {
+    if (event.target instanceof Element && event.target.closest('button, input, textarea, select'))
+        return;
+    const point = getExpandedInputPoint(event);
+    if (!point)
+        return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    if (expandedInputMode.value === 'edit') {
+        const bounds = lassoBounds.value;
+        if (!bounds)
+            return;
+        const x = bounds.x + point.x / 365 * bounds.w;
+        const y = bounds.y + point.y / 100 * bounds.h;
+        const item = [...expandedInputItems.value]
+            .sort((first, second) => (first.zIndex ?? 0) - (second.zIndex ?? 0))
+            .reverse()
+            .find((entry) => x >= entry.x && x <= entry.x + entry.w && y >= entry.y && y <= entry.y + entry.h);
+        if (!item)
+            return;
+        const rightEdge = (item.x + item.w - bounds.x) / bounds.w * 365;
+        const bottomEdge = (item.y + item.h - bounds.y) / bounds.h * 100;
+        const action = point.x >= rightEdge - 12 && point.y >= bottomEdge - 12 ? 'resize' : 'move';
+        pushCanvasHistory();
+        selectedCanvasItemIds.value = [item.id];
+        selectedCanvasStrokeIds.value = [];
+        activeCanvasItemId.value = item.id;
+        expandedInputState.value = {
+            pointerId: event.pointerId,
+            kind: 'edit',
+            action,
+            itemId: item.id,
+            start: point,
+            original: { x: item.x, y: item.y, w: item.w, h: item.h },
+        };
+        return;
+    }
+    if (expandedInputMode.value === 'text') {
+        expandedTextPosition.value = point;
+        return;
+    }
+    if (expandedInputMode.value === 'pen') {
+        expandedInputState.value = {
+            pointerId: event.pointerId,
+            kind: 'pen',
+            start: point,
+            stroke: { points: [point] },
+        };
+        return;
+    }
+    expandedInputState.value = { pointerId: event.pointerId, kind: 'shape', start: point, end: point };
+}
+function finishExpandedInput(event) {
+    const state = expandedInputState.value;
+    const bounds = lassoBounds.value;
+    if (!state || state.pointerId !== event.pointerId || !bounds)
+        return;
+    expandedInputState.value = null;
+    if (state.kind === 'edit') {
+        canvasRevision.value += 1;
+        scheduleSave();
+        return;
+    }
+    const toCanvasPoint = (point) => ({
+        ...point,
+        x: bounds.x + point.x / 365 * bounds.w,
+        y: bounds.y + point.y / 100 * bounds.h,
+    });
+    if (state.kind === 'pen') {
+        pushCanvasHistory();
+        canvasStrokes.value.push({
+            id: crypto.randomUUID(),
+            color: penColor.value,
+            width: penWidth.value,
+            opacity: inkOpacity.value,
+            points: state.stroke.points.map(toCanvasPoint),
+        });
+    }
+    else {
+        const start = toCanvasPoint(state.start);
+        const end = toCanvasPoint(state.end);
+        const x = Math.min(start.x, end.x);
+        const y = Math.min(start.y, end.y);
+        const width = Math.max(12, Math.abs(end.x - start.x));
+        const height = Math.max(12, Math.abs(end.y - start.y));
+        pushCanvasHistory();
+        const item = createCanvasItem('shape', {
+            x: clamp(x, bounds.x, Math.max(bounds.x, bounds.x + bounds.w - width)),
+            y: clamp(y, bounds.y, Math.max(bounds.y, bounds.y + bounds.h - height)),
+            w: Math.min(width, bounds.w),
+            h: Math.min(height, bounds.h),
+            shape: expandedShape.value,
+            color: penColor.value,
+        });
+        canvasItems.value.push(item);
+        activeCanvasItemId.value = item.id;
+    }
+    canvasRevision.value += 1;
+    scheduleSave();
+}
+function addExpandedText() {
+    const bounds = lassoBounds.value;
+    if (!expandedText.value.trim() || !bounds)
+        return;
+    const scale = Math.min(bounds.w / 365, bounds.h / 100);
+    const width = Math.min(bounds.w, Math.max(70, 260 * scale));
+    const height = Math.min(bounds.h, Math.max(48, 110 * scale));
+    const x = bounds.x + expandedTextPosition.value.x / 365 * bounds.w;
+    const y = bounds.y + expandedTextPosition.value.y / 100 * bounds.h;
+    pushCanvasHistory();
+    const item = createCanvasItem('text', {
+        x: clamp(x, bounds.x, Math.max(bounds.x, bounds.x + bounds.w - width)),
+        y: clamp(y, bounds.y, Math.max(bounds.y, bounds.y + bounds.h - height)),
+        w: width,
+        h: height,
+        fontSize: clamp(14 * scale, 8, 24),
+        content: expandedText.value.trim(),
+    });
+    canvasItems.value.push(item);
+    activeCanvasItemId.value = item.id;
+    activeTool.value = 'select';
+    expandedText.value = '';
+    canvasRevision.value += 1;
+    scheduleSave();
+}
+function toggleExpandedInput() {
+    expandedInputOpen.value = !expandedInputOpen.value;
+    expandedInputState.value = null;
+    if (expandedInputOpen.value)
+        expandedTextPosition.value = { x: 182.5, y: 50 };
+}
+function addTextAtCanvas(event) {
+    if (preview.value || !(event.target instanceof Element) || event.target.closest('.canvas-item'))
+        return;
+    const point = getCanvasPoint(event);
+    if (!point)
+        return;
+    const taps = canvasTapCluster.filter((tap) => Date.now() - tap.time < 500 && Math.hypot(point.x - tap.x, point.y - tap.y) < 14);
+    if (taps.length) {
+        const tapIds = new Set(taps.map((tap) => tap.id));
+        canvasStrokes.value = canvasStrokes.value.filter((stroke) => !tapIds.has(stroke.id));
+        canvasUndoStack.value.splice(-taps.length, taps.length);
+    }
+    canvasTapCluster = [];
+    pushCanvasHistory();
+    const item = createCanvasItem('text', {
+        x: clamp(point.x, 0, 730 - 220),
+        y: clamp(point.y, 0, paperSheetHeight.value - 70),
+        w: 260,
+        h: 130,
+        content: '',
+    });
+    canvasItems.value.push(item);
+    activeCanvasItemId.value = item.id;
+    activeTool.value = 'select';
+    nextTick(() => canvasSurface.value?.querySelector('.canvas-item.selected [contenteditable="true"]')?.focus());
 }
 function snapshotCanvas() {
     return JSON.parse(JSON.stringify({
@@ -1041,11 +1328,23 @@ function isPointInPolygon(point, polygon) {
 }
 function selectLassoArea(points) {
     if (points.length < 3) {
+        lassoBounds.value = null;
+        expandedInputOpen.value = false;
         selectedCanvasItemIds.value = [];
         selectedCanvasStrokeIds.value = [];
         activeCanvasItemId.value = null;
         return;
     }
+    const minX = Math.min(...points.map((point) => point.x));
+    const minY = Math.min(...points.map((point) => point.y));
+    const maxX = Math.max(...points.map((point) => point.x));
+    const maxY = Math.max(...points.map((point) => point.y));
+    const x = clamp(minX, 0, 698);
+    const y = clamp(minY, 0, paperSheetHeight.value - 32);
+    const width = Math.min(730 - x, Math.max(32, maxX - minX));
+    const height = Math.min(paperSheetHeight.value - y, Math.max(32, maxY - minY));
+    lassoBounds.value = { x, y, w: width, h: height };
+    expandedInputOpen.value = false;
     selectedCanvasItemIds.value = canvasItems.value
         .filter((item) => isPointInPolygon({ x: item.x + item.w / 2, y: item.y + item.h / 2 }, points))
         .map((item) => item.id);
@@ -1084,6 +1383,8 @@ function eraseCanvasAt(point, eraseObjects) {
     }
 }
 function beginCanvasPointer(event) {
+    if (drawModeActive.value && event.pointerType === 'mouse')
+        return;
     if (event.pointerType === 'touch') {
         touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
         if (touchPoints.size >= 2) {
@@ -1117,6 +1418,8 @@ function beginCanvasPointer(event) {
         const point = getCanvasPoint(event);
         if (!point)
             return;
+        lassoBounds.value = null;
+        expandedInputOpen.value = false;
         event.preventDefault();
         event.stopPropagation();
         canvasSurface.value?.setPointerCapture(event.pointerId);
@@ -1303,6 +1606,14 @@ const selectionBounds = computed(() => {
     const right = Math.min(730, Math.max(...bounds.map((bound) => bound.right)));
     const bottom = Math.min(paperSheetHeight.value, Math.max(...bounds.map((bound) => bound.bottom)));
     return { x: left, y: top, w: Math.max(1, right - left), h: Math.max(1, bottom - top) };
+});
+const expandedInputItems = computed(() => {
+    const bounds = lassoBounds.value;
+    if (!bounds)
+        return [];
+    return canvasItems.value.filter((item) =>
+        item.x < bounds.x + bounds.w && item.x + item.w > bounds.x
+        && item.y < bounds.y + bounds.h && item.y + item.h > bounds.y);
 });
 const hasSelectedText = computed(() => getSelectedCanvasItems().some((item) => ['text', 'quote', 'code', 'table'].includes(item.type) && (item.content || item.richContent)));
 const previewPaperHeight = computed(() => paperSheetHeight.value + previewCanvasOffsetY.value);
@@ -1714,6 +2025,7 @@ onBeforeUnmount(() => {
               <button title="選択・移動" :class="{ selected: activeTool === 'select' }" @click="activeTool = 'select'"><MousePointer2 :size="17" /></button>
               <button title="投げ縄で複数選択" :class="{ selected: activeTool === 'lasso' }" @click="activeTool = 'lasso'"><MousePointer2 :size="17" /></button>
               <button title="ペン" :class="{ selected: activeTool === 'pen' }" @click="activeTool = 'pen'"><Pencil :size="17" /></button>
+              <button type="button" :class="{ selected: drawModeActive }" :aria-pressed="drawModeActive" :title="drawModeActive ? 'Dキーでフリードローを終了' : 'Dキーでマウスを押さずに描画'" @click="toggleDrawMode()"><Pencil :size="17" /><span class="draw-mode-label">D</span></button>
               <button title="蛍光ペン" :class="{ selected: activeTool === 'highlighter' }" @click="activeTool = 'highlighter'"><Highlighter :size="17" /></button>
               <button title="ストローク消しゴム" :class="{ selected: activeTool === 'eraser' }" @click="activeTool = 'eraser'"><Eraser :size="17" /></button>
               <button title="オブジェクト消しゴム" :class="{ selected: activeTool === 'object-eraser' }" @click="activeTool = 'object-eraser'"><X :size="17" /></button>
@@ -1770,6 +2082,7 @@ onBeforeUnmount(() => {
             <button title="選択中の要素を最前面へ" :disabled="!getSelectedCanvasItem()" @click="changeSelectedCanvasLayer('front')">最前面</button>
             <button title="選択中の要素を最背面へ" :disabled="!getSelectedCanvasItem()" @click="changeSelectedCanvasLayer('back')">最背面</button>
             <button title="独立した表を追加" @mousedown.prevent @click="addTable"><Table2 :size="13" />表</button>
+            <button v-if="lassoBounds" type="button" class="expanded-input-toggle" :class="{ selected: expandedInputOpen }" @click="toggleExpandedInput">{{ expandedInputOpen ? '拡大入力を閉じる' : '選択範囲を拡大入力' }}</button>
             <span class="toolbar-separator"></span>
             <button title="キャンバスの元に戻す" :disabled="!canvasUndoStack.length" @click="undoCanvasChange"><Undo2 :size="13" />戻す</button>
             <button title="キャンバスのやり直し" :disabled="!canvasRedoStack.length" @click="redoCanvasChange"><Redo2 :size="13" />やり直し</button>
@@ -1780,11 +2093,12 @@ onBeforeUnmount(() => {
           <div class="canvas-scroll">
             <div v-if="!preview" class="paper-sheet-frame" :style="paperFrameStyle">
             <div ref="paperSheet" class="paper-sheet" :class="`canvas-background-${canvasPattern}`" :style="paperStyle">
-              <div ref="canvasSurface" class="canvas-surface paper-canvas" :class="`tool-${activeTool}`" @pointerdown.capture="beginCanvasPointer" @pointerdown.self="clearCanvasSelection">
+              <div ref="canvasSurface" class="canvas-surface paper-canvas" :class="[`tool-${activeTool}`, { 'draw-mode-active': drawModeActive }]" @pointerdown.capture="beginCanvasPointer" @pointerdown.self="clearCanvasSelection" @dblclick.stop.prevent="addTextAtCanvas">
                 <CanvasInk :strokes="canvasStrokes" :selected-stroke-ids="selectedCanvasStrokeIds" :height="paperSheetHeight" />
                 <svg v-if="lassoPath.length" class="canvas-lasso-preview" :viewBox="`0 0 730 ${paperSheetHeight}`" preserveAspectRatio="none" aria-hidden="true">
                   <polyline :points="lassoPath.map((point) => `${point.x},${point.y}`).join(' ')" />
                 </svg>
+                <div v-if="lassoBounds" class="canvas-lasso-bounds" :style="{ left: `${lassoBounds.x}px`, top: `${lassoBounds.y}px`, width: `${lassoBounds.w}px`, height: `${lassoBounds.h}px` }" aria-hidden="true"></div>
                 <div v-if="tableOutlinePosition" class="table-selection-outline" :style="{ left: `${tableOutlinePosition.left}px`, top: `${tableOutlinePosition.top}px`, width: `${tableOutlinePosition.width}px`, height: `${tableOutlinePosition.height}px` }" aria-hidden="true"></div>
                 <div v-if="tableMenuPosition" class="table-floating-menu" :style="{ left: `${tableMenuPosition.left}px`, top: `${tableMenuPosition.top}px` }" aria-label="表の編集" @pointerdown.stop>
                   <button type="button" title="行を上に追加" @pointerdown.prevent @click="selectedTableEditor?.chain().focus().addRowBefore().run()">行＋上</button>
@@ -1873,9 +2187,59 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+          <section v-if="expandedInputOpen && lassoBounds" class="expanded-input-dock" aria-label="投げ縄選択範囲の拡大入力">
+            <div class="expanded-input-heading">
+              <div><b>選択範囲を拡大入力</b><span>{{ Math.round(lassoBounds.w) }} × {{ Math.round(lassoBounds.h) }} px の領域に反映</span></div>
+              <div class="expanded-input-modes" role="group" aria-label="入力方法">
+                <button type="button" :class="{ selected: expandedInputMode === 'pen' }" @click="expandedInputMode = 'pen'">手書き</button>
+                <button type="button" :class="{ selected: expandedInputMode === 'text' }" @click="expandedInputMode = 'text'">文字</button>
+                <button type="button" :class="{ selected: expandedInputMode === 'shape' }" @click="expandedInputMode = 'shape'">図形</button>
+                <button type="button" :class="{ selected: expandedInputMode === 'edit' }" @click="expandedInputMode = 'edit'">編集</button>
+                <button type="button" class="expanded-input-close" aria-label="拡大入力を閉じる" @click="toggleExpandedInput">閉じる</button>
+              </div>
+            </div>
+            <div class="expanded-input-controls">
+              <template v-if="expandedInputMode === 'text'">
+                <input v-model="expandedText" type="text" placeholder="文字を入力（拡大欄をクリックして位置を選択）" aria-label="ノートに追加する文字" @keydown.enter.prevent="addExpandedText" />
+                <button type="button" class="expanded-input-apply" :disabled="!expandedText.trim()" @click="addExpandedText">選択範囲に追加</button>
+              </template>
+              <template v-else-if="expandedInputMode === 'shape'">
+                <select v-model="expandedShape" aria-label="追加する図形">
+                  <option value="rectangle">四角</option><option value="ellipse">円</option><option value="triangle">三角</option><option value="arrow">矢印</option><option value="line">線</option>
+                </select>
+                <span>拡大欄をドラッグして図形を描きます</span>
+              </template>
+              <span v-else-if="expandedInputMode === 'edit'">要素をドラッグで移動、右下をドラッグでサイズ変更</span>
+              <span v-else>選択した範囲に線を描きます</span>
+            </div>
+            <div class="expanded-input-stage">
+              <CanvasInk :strokes="canvasStrokes" :height="lassoBounds.h" :view-box="`${lassoBounds.x} ${lassoBounds.y} ${lassoBounds.w} ${lassoBounds.h}`" />
+              <div v-for="item in expandedInputItems" :key="item.id" class="expanded-input-preview-item" :class="`expanded-input-preview-${item.type}`" :style="{ left: `${(item.x - lassoBounds.x) / lassoBounds.w * 100}%`, top: `${(item.y - lassoBounds.y) / lassoBounds.h * 100}%`, width: `${item.w / lassoBounds.w * 100}%`, height: `${item.h / lassoBounds.h * 100}%`, fontSize: `${Math.max(7, (item.fontSize ?? 14) * (expandedInputSurface?.clientHeight ?? 118) / lassoBounds.h)}px`, color: item.textColor || '#3a3430', borderColor: item.color || '#b96c50', backgroundColor: item.fillColor || 'transparent' }">
+                <div v-if="item.type === 'text' || item.type === 'quote' || item.type === 'table'" v-html="canvasTextHtml(item)"></div>
+                <img v-else-if="item.type === 'image' && item.content" :src="item.content" :alt="item.alt || ''" />
+                <pre v-else-if="item.type === 'code'">{{ item.content }}</pre>
+                <span v-else-if="item.type === 'shape'">{{ item.shape }}</span>
+                <svg v-else-if="item.type === 'drawing'" viewBox="0 0 240 120" preserveAspectRatio="none" aria-hidden="true">
+                  <polyline v-for="(stroke, index) in item.strokes ?? []" :key="index" :points="stroke.map((point) => `${point.x},${point.y}`).join(' ')" :style="{ stroke: item.color || '#7f6658', strokeWidth: item.strokeWidth ?? 3 }" />
+                </svg>
+                <span v-else>{{ item.type === 'video' ? '動画' : item.type === 'quiz' ? 'クイズ' : item.type }}</span>
+              </div>
+              <svg ref="expandedInputSurface" class="expanded-input-surface" viewBox="0 0 365 100" preserveAspectRatio="none" :class="`expanded-input-${expandedInputMode}`" :aria-label="expandedInputMode === 'edit' ? '投げ縄選択範囲の要素を編集' : '投げ縄選択範囲の拡大入力欄'" @pointerdown="beginExpandedInput" @pointerup="finishExpandedInput" @pointercancel="finishExpandedInput">
+                <polyline v-if="expandedInputState?.kind === 'pen'" :points="expandedInputState.stroke.points.map((point) => `${point.x},${point.y}`).join(' ')" />
+                <template v-if="expandedInputState?.kind === 'shape'">
+                  <rect v-if="expandedShape === 'rectangle'" :x="Math.min(expandedInputState.start.x, expandedInputState.end.x)" :y="Math.min(expandedInputState.start.y, expandedInputState.end.y)" :width="Math.abs(expandedInputState.end.x - expandedInputState.start.x)" :height="Math.abs(expandedInputState.end.y - expandedInputState.start.y)" />
+                  <ellipse v-else-if="expandedShape === 'ellipse'" :cx="(expandedInputState.start.x + expandedInputState.end.x) / 2" :cy="(expandedInputState.start.y + expandedInputState.end.y) / 2" :rx="Math.abs(expandedInputState.end.x - expandedInputState.start.x) / 2" :ry="Math.abs(expandedInputState.end.y - expandedInputState.start.y) / 2" />
+                  <polygon v-else-if="expandedShape === 'triangle'" :points="`${(expandedInputState.start.x + expandedInputState.end.x) / 2},${Math.min(expandedInputState.start.y, expandedInputState.end.y)} ${Math.max(expandedInputState.start.x, expandedInputState.end.x)},${Math.max(expandedInputState.start.y, expandedInputState.end.y)} ${Math.min(expandedInputState.start.x, expandedInputState.end.x)},${Math.max(expandedInputState.start.y, expandedInputState.end.y)}`" />
+                  <line v-else :x1="expandedInputState.start.x" :y1="expandedInputState.start.y" :x2="expandedInputState.end.x" :y2="expandedInputState.end.y" />
+                </template>
+                <circle v-if="expandedInputMode === 'text'" :cx="expandedTextPosition.x" :cy="expandedTextPosition.y" r="4" />
+              </svg>
+            </div>
+          </section>
           <div class="editor-bottom-bar">
             <span><span class="green-dot"></span>自動保存オン</span>
             <span>{{ canvasStrokes.length }} 筆跡</span>
+            <span v-if="drawModeActive" class="draw-mode-status">D フリードロー中 · D / Escで終了</span>
             <span class="bottom-spacer"></span>
             <button type="button" aria-label="ズームアウト" @click="setZoom(zoomFactor - 0.1)">−</button>
             <span class="zoom-label">{{ Math.round(zoomFactor * 100) }}%</span>

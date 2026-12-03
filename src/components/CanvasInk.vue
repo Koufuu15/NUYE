@@ -3,6 +3,7 @@ const props = defineProps({
   strokes: { type: Array, default: () => [] },
   selectedStrokeIds: { type: Array, default: () => [] },
   height: { type: Number, default: 830 },
+  viewBox: { type: String, default: '' },
 });
 
 function segments(stroke) {
@@ -24,7 +25,7 @@ function segments(stroke) {
 </script>
 
 <template>
-  <svg class="canvas-ink-layer" :viewBox="`0 0 730 ${height}`" preserveAspectRatio="none" aria-hidden="true">
+  <svg class="canvas-ink-layer" :viewBox="props.viewBox || `0 0 730 ${height}`" preserveAspectRatio="none" aria-hidden="true">
     <g v-for="stroke in props.strokes" :key="stroke.id" :class="{ 'canvas-ink-selected': props.selectedStrokeIds.includes(stroke.id) }" :stroke="stroke.color" :fill="stroke.color" :stroke-opacity="stroke.opacity ?? 1" stroke-linecap="round">
       <circle
         v-if="stroke.points?.length === 1"
