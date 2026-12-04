@@ -10,7 +10,18 @@ import { getVideoSource } from '../lib/video';
 import { EditableTable, StyledTableCell, StyledTableHeader, StyledTableRow } from '../lib/tableExtensions';
 import { HighlightMark, TextStyleMark, UnderlineMark } from '../lib/textStyle';
 import { recordRecentArticle } from '../lib/userLibrary';
+import {
+    articleStyles,
+    getArticleStylePreference,
+    getGlossaryKnowledge,
+    getSavedGlossaryTerms,
+    glossaryEntries,
+    recordArticleStyle,
+    setGlossaryKnowledge,
+} from '../lib/userLibrary';
+import { generateArticleTransformation } from '../lib/ai';
 import CanvasInk from '../components/CanvasInk.vue';
+import { BookOpen, Sparkles } from 'lucide-vue-next';
 const route = useRoute();
 const article = ref();
 const loading = ref(true);
@@ -27,7 +38,46 @@ const commentDraft = ref('');
 const related = ref([]);
 const quizQuestions = ref([]);
 const quizResponses = ref({});
+const glossaryKnowledge = ref({});
+const savedGlossaryTerms = ref([]);
+const selectedStyle = ref('textbook');
+const preferredStyle = ref(null);
+const transformedText = ref('');
+const transformBusy = ref(false);
+const transformError = ref('');
+const learningError = ref('');
 const articleId = computed(() => String(route.params.slug));
+function collectArticleText(value) {
+    if (Array.isArray(value))
+        return value.map(collectArticleText).filter(Boolean).join(' ');
+    if (!value || typeof value !== 'object')
+        return '';
+    const parts = [];
+    if (typeof value.text === 'string')
+        parts.push(value.text);
+    if (typeof value.content === 'string')
+        parts.push(value.content);
+    else if (value.content)
+        parts.push(collectArticleText(value.content));
+    for (const [key, child] of Object.entries(value)) {
+        if (key !== 'text' && key !== 'content')
+            parts.push(collectArticleText(child));
+    }
+    return parts.filter(Boolean).join(' ');
+}
+const articlePlainText = computed(() => article.value
+    ? collectArticleText([article.value.content, article.value.canvas])
+    : '');
+const detectedGlossaryEntries = computed(() => {
+    const content = articlePlainText.value.toLocaleLowerCase();
+    return glossaryEntries.filter((entry) => content.includes(entry.term.toLocaleLowerCase()));
+});
+const unsureGlossaryCount = computed(() => glossaryEntries.filter((entry) => (
+    glossaryKnowledge.value[entry.term] === 'unsure' ||
+    (glossaryKnowledge.value[entry.term] !== 'known' && savedGlossaryTerms.value.includes(entry.term))
+)).length);
+const recommendedStyle = computed(() => preferredStyle.value
+    ?? (unsureGlossaryCount.value >= 3 ? 'manga' : unsureGlossaryCount.value ? 'textbook' : 'report'));
 const contentHtml = computed(() => article.value ? generateHTML(article.value.content, [StarterKit, HighlightMark, TextStyleMark, UnderlineMark, Image, EditableTable, StyledTableRow, StyledTableHeader, StyledTableCell]) : '');
 const fullPageCanvas = computed(() => article.value?.canvas?.mode === 'full-page');
 const articleCanvasStrokes = computed(() => Array.isArray(article.value?.canvas?.strokes) ? article.value.canvas.strokes : []);
@@ -103,6 +153,16 @@ onMounted(async () => {
             return;
         }
         quizQuestions.value = article.value.quizQuestions ?? [];
+        try {
+            glossaryKnowledge.value = getGlossaryKnowledge();
+            savedGlossaryTerms.value = getSavedGlossaryTerms();
+            preferredStyle.value = getArticleStylePreference();
+            selectedStyle.value = recommendedStyle.value;
+        }
+        catch (error) {
+            learningError.value = error instanceof Error ? error.message : '学習記録を読み込めませんでした。';
+            console.error('学習記録を読み込めませんでした。', error);
+        }
         quizResponses.value = Object.fromEntries(quizQuestions.value.map((question) => [
             question.id,
             { selectedIndex: null, text: '', submitted: false },
@@ -124,6 +184,47 @@ onMounted(async () => {
         loading.value = false;
     }
 });
+function updateGlossaryKnowledge(term, state) {
+    try {
+        glossaryKnowledge.value = setGlossaryKnowledge(term, state);
+        learningError.value = '';
+    }
+    catch (error) {
+        learningError.value = error instanceof Error ? error.message : '用語の理解度を保存できませんでした。';
+        console.error('用語の理解度を保存できませんでした。', error);
+    }
+}
+function getGlossaryStatus(term) {
+    return glossaryKnowledge.value[term]
+        ?? (savedGlossaryTerms.value.includes(term) ? 'unsure' : '');
+}
+async function transformArticle() {
+    if (!article.value)
+        return;
+    transformBusy.value = true;
+    transformError.value = '';
+    transformedText.value = '';
+    try {
+        const content = [article.value.title, article.value.summary, articlePlainText.value]
+            .filter(Boolean)
+            .join('\n\n');
+        transformedText.value = await generateArticleTransformation(article.value.title, content, selectedStyle.value);
+        try {
+            recordArticleStyle(selectedStyle.value);
+            preferredStyle.value = getArticleStylePreference();
+        }
+        catch (error) {
+            transformError.value = error instanceof Error ? error.message : '文体の利用記録を保存できませんでした。';
+            console.error('文体の利用記録を保存できませんでした。', error);
+        }
+    }
+    catch (error) {
+        transformError.value = error instanceof Error ? error.message : '記事をAI変換できませんでした。';
+    }
+    finally {
+        transformBusy.value = false;
+    }
+}
 async function copyLink() {
     try {
         await navigator.clipboard.writeText(window.location.href);
@@ -185,6 +286,39 @@ function isQuizCorrect(question) {
       <section class="summary-box article-summary">
         <h2>記事の要約</h2>
         <p>{{ article.summary }}</p>
+      </section>
+
+      <section v-if="detectedGlossaryEntries.length" class="article-learning-panel">
+        <div class="article-learning-heading"><BookOpen :size="17" /><div><h2>この記事の用語</h2><p>理解度を選ぶと、あなたに合った記事や文体の提案に活用します。</p></div></div>
+        <p v-if="learningError" class="form-error" role="alert">{{ learningError }}</p>
+        <ul class="article-learning-terms">
+          <li v-for="entry in detectedGlossaryEntries" :key="entry.term">
+            <div><strong>{{ entry.term }}</strong><p>{{ entry.definition }}</p></div>
+            <div class="article-learning-actions" :aria-label="`${entry.term}の理解度`">
+              <button type="button" :class="{ active: getGlossaryStatus(entry.term) === 'unsure' }" @click="updateGlossaryKnowledge(entry.term, 'unsure')">まだ不安</button>
+              <button type="button" :class="{ active: getGlossaryStatus(entry.term) === 'known' }" @click="updateGlossaryKnowledge(entry.term, 'known')">理解できた</button>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <section class="article-transform-panel">
+        <div class="article-transform-heading"><Sparkles :size="18" /><div><h2>AIで読み方を変える</h2><p>記事の内容を保ったまま、好みのスタイルに書き換えます。</p></div></div>
+        <div class="article-transform-controls">
+          <label for="article-transform-style">変換スタイル</label>
+          <select id="article-transform-style" v-model="selectedStyle">
+            <option v-for="style in articleStyles" :key="style.id" :value="style.id">{{ style.label }}</option>
+          </select>
+          <span class="article-transform-recommendation">おすすめ：{{ articleStyles.find((style) => style.id === recommendedStyle)?.label }}</span>
+          <button type="button" class="button button-primary" :disabled="transformBusy" @click="transformArticle">
+            <Sparkles :size="15" />{{ transformBusy ? '変換しています…' : 'この記事を変換' }}
+          </button>
+        </div>
+        <p v-if="transformError" class="form-error" role="alert">{{ transformError }}</p>
+        <div v-if="transformedText" class="article-transform-result">
+          <h3>{{ articleStyles.find((style) => style.id === selectedStyle)?.label }}に変換した記事</h3>
+          <pre>{{ transformedText }}</pre>
+        </div>
       </section>
 
       <div v-if="hasArticleBody" class="reader-content" :style="articleBodyStyle" v-html="contentHtml"></div>

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { deleteAccount, getCurrentUser, listArticles, signOut } from '../lib/articles';
-import { getRecentArticles, getSavedGlossaryTerms, toggleSavedGlossaryTerm } from '../lib/userLibrary';
+import { getRecentArticles, getSavedGlossaryTerms, glossaryEntries, toggleSavedGlossaryTerm } from '../lib/userLibrary';
 const route = useRoute();
 const router = useRouter();
 const articles = ref([]);

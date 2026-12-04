@@ -33,6 +33,7 @@ watch(() => route.fullPath, async () => {
         <nav class="main-nav" aria-label="メインナビゲーション">
           <RouterLink to="/articles">記事を読む</RouterLink>
           <RouterLink to="/templates">テンプレート</RouterLink>
+          <RouterLink to="/insights">学習分析</RouterLink>
           <RouterLink to="/me">マイページ</RouterLink>
         </nav>
         <div class="header-actions">
