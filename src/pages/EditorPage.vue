@@ -39,7 +39,8 @@ import {
     Square,
 } from 'lucide-vue-next';
 import { getArticle, getCurrentUser, saveArticle, slugify, uploadArticleImage } from '../lib/articles';
-import { editSelectedText, generateArticleSummary, generateDiagramSuggestion } from '../lib/ai';
+import { editSelectedText, generateArticleSummary, generateArticleTransformation, generateDiagramSuggestion } from '../lib/ai';
+import { articleStyles, getArticleStylePreference, recordArticleStyle } from '../lib/userLibrary';
 import { refineCanvasDrawing, refineStroke, restoreCanvasDrawing, buildSceneGraph, refinementDefaults } from '../lib/handwriting';
 import { markdownToHtml } from '../lib/markdown';
 import { getVideoSource, normalizeVideoUrl } from '../lib/video';
@@ -71,6 +72,11 @@ const saveMessage = ref('保存しました');
 const saveError = ref('');
 const summaryError = ref('');
 const summaryBusy = ref(false);
+const draftTransformOpen = ref(false);
+const draftTransformStyle = ref('textbook');
+const draftTransformText = ref('');
+const draftTransformBusy = ref(false);
+const draftTransformError = ref('');
 const publishedUrl = ref('');
 const ready = ref(false);
 const fileInput = ref();
@@ -1527,6 +1533,70 @@ async function generateSummary() {
         summaryBusy.value = false;
     }
 }
+function openDraftTransform() {
+    draftTransformError.value = '';
+    draftTransformText.value = '';
+    try {
+        draftTransformStyle.value = getArticleStylePreference() ?? 'textbook';
+    }
+    catch (error) {
+        draftTransformError.value = error instanceof Error ? error.message : '文体の設定を読み込めませんでした。';
+        console.error('文体の設定を読み込めませんでした。', error);
+    }
+    draftTransformOpen.value = true;
+}
+async function generateDraftTransformation() {
+    const body = getCanvasText() || editor.value?.getText().trim() || '';
+    if (!summary.value.trim() && !body) {
+        draftTransformError.value = '変換する記事本文を入力してください。';
+        return;
+    }
+    draftTransformBusy.value = true;
+    draftTransformError.value = '';
+    draftTransformText.value = '';
+    try {
+        const content = [summary.value.trim(), body].filter(Boolean).join('\n\n');
+        draftTransformText.value = await generateArticleTransformation(
+            title.value.trim() || getCanvasTitle(),
+            content || body,
+            draftTransformStyle.value,
+        );
+        try {
+            recordArticleStyle(draftTransformStyle.value);
+        }
+        catch (error) {
+            draftTransformError.value = error instanceof Error ? error.message : '文体の利用記録を保存できませんでした。';
+            console.error('文体の利用記録を保存できませんでした。', error);
+        }
+    }
+    catch (error) {
+        draftTransformError.value = error instanceof Error ? error.message : '下書きをAI変換できませんでした。';
+    }
+    finally {
+        draftTransformBusy.value = false;
+    }
+}
+function addDraftTransformation() {
+    if (!draftTransformText.value.trim())
+        return;
+    pushCanvasHistory();
+    const y = Math.max(
+        bodyCanvasPosition.value.y + bodyCanvasPosition.value.h + 24,
+        ...canvasItems.value.map((item) => item.y + item.h + 24),
+    );
+    const item = createCanvasItem('text', {
+        x: 24,
+        y,
+        w: 600,
+        h: Math.max(220, Math.ceil(draftTransformText.value.length / 58) * 28),
+        content: draftTransformText.value,
+    });
+    canvasItems.value.push(item);
+    activeCanvasItemId.value = item.id;
+    canvasRevision.value += 1;
+    scheduleSave();
+    draftTransformOpen.value = false;
+}
 const SpeechBlockquote = Blockquote.extend({
     addAttributes() {
         return {
@@ -1987,7 +2057,7 @@ onBeforeUnmount(() => {
     <header class="editor-topbar">
       <div class="editor-top-left"><RouterLink to="/" class="editor-brand"><img class="brand-mark" :src="logoUrl" alt="" /><b>NU<span class="brand-accent">Y</span>E</b></RouterLink><span class="top-divider"></span><RouterLink to="/me" class="editor-back"><ArrowLeft :size="15" /><span>マイページ</span></RouterLink></div>
       <div class="editor-save-status" :class="{ 'save-failed': saveError }"><span class="save-dot"></span>{{ saveError || saveMessage }}</div>
-      <div class="editor-top-actions"><button class="editor-preview-button" @click="openPreview"><Eye :size="15" />プレビュー</button><button class="button button-publish" :disabled="saving" @click="publishArticle">公開する <ArrowRight :size="15" /></button></div>
+      <div class="editor-top-actions"><button class="editor-preview-button editor-transform-button" @click="openDraftTransform"><Sparkles :size="15" />文体変換</button><button class="editor-preview-button" @click="openPreview"><Eye :size="15" />プレビュー</button><button class="button button-publish" :disabled="saving" @click="publishArticle">公開する <ArrowRight :size="15" /></button></div>
     </header>
 
     <div class="editor-workspace">
@@ -2355,6 +2425,31 @@ onBeforeUnmount(() => {
           <button type="button" class="button button-primary" @click="applySelectionAi">
             {{ selectionAiMode === 'polish' && selectionAiSourceIds.length === 1 ? '選択内容を置き換える' : '結果を新しいテキストとして追加' }}
           </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="draftTransformOpen" class="suggestion-modal-backdrop" role="dialog" aria-modal="true" aria-label="下書きを文体変換" @click.self="draftTransformOpen = false">
+      <div class="suggestion-modal selection-ai-modal draft-transform-modal">
+        <button type="button" class="modal-close" aria-label="閉じる" :disabled="draftTransformBusy" @click="draftTransformOpen = false"><X :size="18" /></button>
+        <div class="eyebrow"><span class="eyebrow-line"></span>下書きをAIで文体変換</div>
+        <h2>記事の読み方を変える</h2>
+        <p>タイトル・概要・本文をもとに変換します。元の下書きは残し、適用すると変換後の文章を新しいテキストブロックとして追加します。</p>
+        <label class="selection-ai-label">変換スタイル
+          <select v-model="draftTransformStyle" :disabled="draftTransformBusy">
+            <option v-for="style in articleStyles" :key="style.id" :value="style.id">{{ style.label }}</option>
+          </select>
+        </label>
+        <p v-if="draftTransformError" class="suggestion-error" role="alert">{{ draftTransformError }}</p>
+        <button type="button" class="button button-primary selection-ai-generate" :disabled="draftTransformBusy" @click="generateDraftTransformation">
+          <Sparkles :size="14" />{{ draftTransformBusy ? '変換しています…' : '下書きを変換' }}
+        </button>
+        <label v-if="draftTransformText" class="selection-ai-label">変換結果（編集してから追加できます）
+          <textarea v-model="draftTransformText" rows="10"></textarea>
+        </label>
+        <div v-if="draftTransformText" class="suggestion-actions">
+          <button type="button" class="button" @click="draftTransformOpen = false">追加せず閉じる</button>
+          <button type="button" class="button button-primary" @click="addDraftTransformation">記事に追加する</button>
         </div>
       </div>
     </div>
