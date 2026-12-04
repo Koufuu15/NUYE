@@ -93,3 +93,27 @@ export async function editSelectedText(content, instruction, mode) {
         throw new Error('AIから有効な文章が返されませんでした。');
     return result.text.trim();
 }
+
+export async function chatAboutMemo(memo, messages) {
+    if (!supabase)
+        throw new Error('下書きAIチャットにはSupabaseの設定とログインが必要です。');
+    const { data: { session }, error } = await supabase.auth.getSession();
+    if (error)
+        throw error;
+    if (!session)
+        throw new Error('下書きAIチャットを利用するにはログインしてください。');
+    const response = await fetch('/api/chat-memo', {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${session.access_token}`,
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ memo, messages }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok)
+        throw new Error(result.error || '下書きAIチャットに失敗しました。');
+    if (typeof result.text !== 'string' || !result.text.trim())
+        throw new Error('AIから有効な回答が返されませんでした。');
+    return result.text.trim();
+}

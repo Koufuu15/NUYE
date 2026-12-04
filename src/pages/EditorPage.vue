@@ -33,13 +33,15 @@ import {
     ClipboardPaste,
     Copy,
     Eraser,
+    MessageCircle,
     MousePointer2,
     Pencil,
+    Send,
     Scissors,
     Square,
 } from 'lucide-vue-next';
 import { getArticle, getCurrentUser, saveArticle, slugify, uploadArticleImage } from '../lib/articles';
-import { editSelectedText, generateArticleSummary, generateArticleTransformation, generateDiagramSuggestion } from '../lib/ai';
+import { chatAboutMemo, editSelectedText, generateArticleSummary, generateArticleTransformation, generateDiagramSuggestion } from '../lib/ai';
 import { articleStyles, getArticleStylePreference, recordArticleStyle } from '../lib/userLibrary';
 import { refineCanvasDrawing, refineStroke, restoreCanvasDrawing, buildSceneGraph, refinementDefaults } from '../lib/handwriting';
 import { markdownToHtml } from '../lib/markdown';
@@ -72,6 +74,11 @@ const saveMessage = ref('保存しました');
 const saveError = ref('');
 const summaryError = ref('');
 const summaryBusy = ref(false);
+const memoChatOpen = ref(false);
+const memoChatMessages = ref([]);
+const memoChatInput = ref('');
+const memoChatBusy = ref(false);
+const memoChatError = ref('');
 const draftTransformOpen = ref(false);
 const draftTransformStyle = ref('textbook');
 const draftTransformText = ref('');
@@ -1507,6 +1514,64 @@ function getCanvasText() {
         .join('\n')
         .trim();
 }
+async function sendMemoChatMessage() {
+    const question = memoChatInput.value.trim();
+    if (!question || memoChatBusy.value)
+        return;
+    const memo = getCanvasText();
+    if (!memo) {
+        memoChatError.value = '記事の下書きにテキストを追加してから質問してください。';
+        return;
+    }
+    memoChatMessages.value.push({ role: 'user', content: question });
+    memoChatInput.value = '';
+    memoChatError.value = '';
+    memoChatBusy.value = true;
+    try {
+        const conversation = [];
+        let conversationLength = 0;
+        for (const message of memoChatMessages.value.slice(-20).reverse()) {
+            if (conversationLength + message.content.length > 11000)
+                break;
+            conversation.unshift(message);
+            conversationLength += message.content.length;
+        }
+        const answer = await chatAboutMemo(memo, conversation);
+        memoChatMessages.value.push({ role: 'assistant', content: answer });
+        await nextTick();
+        const chatScrollContainer = document.querySelector('.memo-chat-messages');
+        if (chatScrollContainer)
+            chatScrollContainer.scrollTop = chatScrollContainer.scrollHeight;
+    }
+    catch (error) {
+        memoChatError.value = error instanceof Error ? error.message : '下書きAIとのチャットに失敗しました。';
+    }
+    finally {
+        memoChatBusy.value = false;
+    }
+}
+function addMemoChatAnswer(content) {
+    const y = Math.max(
+        24,
+        ...canvasItems.value.map((item) => item.y + item.h + 24),
+        ...canvasStrokes.value.flatMap((stroke) => (stroke.points ?? []).map((point) => point.y + 48)),
+    );
+    const height = clamp(Math.ceil(content.length / 65) * 22 + 72, 150, 440);
+    pushCanvasHistory();
+    const item = createCanvasItem('text', {
+        x: 24,
+        y,
+        w: 650,
+        h: height,
+        content,
+    });
+    canvasItems.value.push(item);
+    activeCanvasItemId.value = item.id;
+    activeTool.value = 'select';
+    canvasRevision.value += 1;
+    scheduleSave();
+    nextTick(() => canvasSurface.value?.querySelector('.canvas-item.selected [contenteditable="true"]')?.focus());
+}
 function getCanvasSummary() {
     if (summary.value.trim())
         return summary.value.trim();
@@ -2057,7 +2122,7 @@ onBeforeUnmount(() => {
     <header class="editor-topbar">
       <div class="editor-top-left"><RouterLink to="/" class="editor-brand"><img class="brand-mark" :src="logoUrl" alt="" /><b>NU<span class="brand-accent">Y</span>E</b></RouterLink><span class="top-divider"></span><RouterLink to="/me" class="editor-back"><ArrowLeft :size="15" /><span>マイページ</span></RouterLink></div>
       <div class="editor-save-status" :class="{ 'save-failed': saveError }"><span class="save-dot"></span>{{ saveError || saveMessage }}</div>
-      <div class="editor-top-actions"><button class="editor-preview-button editor-transform-button" @click="openDraftTransform"><Sparkles :size="15" />文体変換</button><button class="editor-preview-button" @click="openPreview"><Eye :size="15" />プレビュー</button><button class="button button-publish" :disabled="saving" @click="publishArticle">公開する <ArrowRight :size="15" /></button></div>
+      <div class="editor-top-actions"><button type="button" class="editor-preview-button memo-chat-toggle" :class="{ selected: memoChatOpen }" :aria-expanded="memoChatOpen" title="編集中の下書き本文を読んで質問に答えるAI" @click="memoChatOpen = !memoChatOpen"><MessageCircle :size="15" /><span>下書きAI</span></button><button class="editor-preview-button editor-transform-button" @click="openDraftTransform"><Sparkles :size="15" />文体変換</button><button class="editor-preview-button" @click="openPreview"><Eye :size="15" />プレビュー</button><button class="button button-publish" :disabled="saving" @click="publishArticle">公開する <ArrowRight :size="15" /></button></div>
     </header>
 
     <div class="editor-workspace">
@@ -2318,6 +2383,31 @@ onBeforeUnmount(() => {
           </div>
       </section>
     </div>
+
+    <aside v-if="memoChatOpen && !preview" class="memo-chat-panel" aria-label="下書きAIチャット">
+      <header class="memo-chat-header">
+        <div><span class="memo-chat-icon"><Sparkles :size="15" /></span><div><strong>下書きAI</strong><small>編集中の本文を読んで、内容や構成を一緒に考えます</small></div></div>
+        <button type="button" aria-label="下書きAIチャットを閉じる" @click="memoChatOpen = false"><X :size="17" /></button>
+      </header>
+      <div class="memo-chat-messages" aria-live="polite">
+        <div v-if="!memoChatMessages.length" class="memo-chat-welcome">
+          <strong>記事の下書きについて相談できます</strong>
+          <p>要点の整理、構成の見直し、説明の補足などを手伝います。</p>
+        </div>
+        <article v-for="(message, index) in memoChatMessages" :key="`${index}-${message.role}`" class="memo-chat-message" :class="`message-${message.role}`">
+          <span>{{ message.role === 'user' ? 'あなた' : '下書きAI' }}</span>
+          <p>{{ message.content }}</p>
+          <button v-if="message.role === 'assistant'" type="button" class="memo-chat-add" @click="addMemoChatAnswer(message.content)"><Plus :size="13" />下書きに追加して編集</button>
+        </article>
+        <div v-if="memoChatBusy" class="memo-chat-thinking" role="status"><Sparkles :size="14" />下書きを読んで考えています…</div>
+      </div>
+      <p v-if="memoChatError" class="memo-chat-error" role="alert">{{ memoChatError }}</p>
+      <form class="memo-chat-compose" @submit.prevent="sendMemoChatMessage">
+        <textarea v-model="memoChatInput" rows="2" maxlength="1000" placeholder="下書きについて質問する…" aria-label="下書きAIへの質問" :disabled="memoChatBusy" @keydown.enter.exact.prevent="sendMemoChatMessage"></textarea>
+        <button type="submit" aria-label="送信" :disabled="memoChatBusy || !memoChatInput.trim()"><Send :size="16" /></button>
+      </form>
+      <small class="memo-chat-hint">回答は「下書きに追加」からシート上で編集できます</small>
+    </aside>
 
     <div v-if="preview" class="preview-overlay">
       <header class="preview-header"><button class="back-link" @click="preview = false"><X :size="17" />編集に戻る</button><span>プレビュー <small>読者にはこのように表示されます</small></span><button class="button button-publish" @click="publishArticle">公開する <ArrowRight :size="15" /></button></header>
