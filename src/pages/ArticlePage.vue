@@ -6,9 +6,11 @@ import StarterKit from '@tiptap/starter-kit';
 import Image from '@tiptap/extension-image';
 import { getArticle, listArticles } from '../lib/articles';
 import { markdownToHtml } from '../lib/markdown';
+import { getVideoSource } from '../lib/video';
 import { EditableTable, StyledTableCell, StyledTableHeader, StyledTableRow } from '../lib/tableExtensions';
 import { HighlightMark, TextStyleMark, UnderlineMark } from '../lib/textStyle';
 import { recordRecentArticle } from '../lib/userLibrary';
+import CanvasInk from '../components/CanvasInk.vue';
 const route = useRoute();
 const article = ref();
 const loading = ref(true);
@@ -27,10 +29,19 @@ const quizQuestions = ref([]);
 const quizResponses = ref({});
 const articleId = computed(() => String(route.params.slug));
 const contentHtml = computed(() => article.value ? generateHTML(article.value.content, [StarterKit, HighlightMark, TextStyleMark, UnderlineMark, Image, EditableTable, StyledTableRow, StyledTableHeader, StyledTableCell]) : '');
+const fullPageCanvas = computed(() => article.value?.canvas?.mode === 'full-page');
+const articleCanvasStrokes = computed(() => Array.isArray(article.value?.canvas?.strokes) ? article.value.canvas.strokes : []);
+const canvasAppearance = computed(() => {
+    const background = article.value?.canvas?.background;
+    return {
+        color: /^#[\da-f]{6}$/i.test(background?.color) ? background.color : '#fffdfa',
+        pattern: ['plain', 'grid', 'dots'].includes(background?.pattern) ? background.pattern : 'plain',
+    };
+});
 const articleCanvasItems = computed(() => {
     const items = [...(article.value?.canvas?.items ?? [])];
     const placedQuestions = new Set(items.map((item) => item.questionId).filter((id) => Boolean(id)));
-    let nextY = Math.max(520, ...items.map((item) => item.y + item.h + 24));
+    let nextY = Math.max(fullPageCanvas.value ? 24 : 520, ...items.map((item) => item.y + item.h + 24));
     for (const question of publicQuizQuestions.value) {
         if (placedQuestions.has(question.id))
             continue;
@@ -48,8 +59,16 @@ const articleCanvasItems = computed(() => {
     }
     return items;
 });
-const articleCanvasHeight = computed(() => Math.max(article.value?.canvas?.body ? article.value.canvas.body.y + article.value.canvas.body.h + 58 : 0, ...articleCanvasItems.value.map((item) => item.y + item.h + 24)));
+const articleCanvasHeight = computed(() => Math.max(
+    fullPageCanvas.value ? 830 : 0,
+    article.value?.canvas?.body ? article.value.canvas.body.y + article.value.canvas.body.h + 58 : 0,
+    ...articleCanvasItems.value.map((item) => item.y + item.h + 24),
+    ...articleCanvasStrokes.value.flatMap((stroke) => (stroke.points ?? []).map((point) => point.y + 58)),
+));
+const hasArticleBody = computed(() => Boolean(article.value?.content?.content?.length));
 const articleBodyStyle = computed(() => {
+    if (fullPageCanvas.value)
+        return undefined;
     const body = article.value?.canvas?.body;
     return body ? {
         position: 'absolute',
@@ -168,13 +187,23 @@ function isQuizCorrect(question) {
         <p>{{ article.summary }}</p>
       </section>
 
-      <div class="reader-content" :style="articleBodyStyle" v-html="contentHtml"></div>
-      <div v-if="articleCanvasItems.length" class="reader-canvas">
+      <div v-if="hasArticleBody" class="reader-content" :style="articleBodyStyle" v-html="contentHtml"></div>
+      <div
+        v-if="fullPageCanvas || articleCanvasItems.length || articleCanvasStrokes.length"
+        class="reader-canvas"
+        :class="[{ 'reader-canvas-full-page': fullPageCanvas }, `canvas-background-${canvasAppearance.pattern}`]"
+        :style="fullPageCanvas ? { height: `${articleCanvasHeight}px`, backgroundColor: canvasAppearance.color } : undefined"
+      >
+      <CanvasInk :strokes="articleCanvasStrokes" :height="articleCanvasHeight" />
       <div v-for="(item, index) in articleCanvasItems" :key="item.id" class="reader-canvas-item" :class="[`canvas-item-${item.type}`, `canvas-shape-${item.shape ?? 'rectangle'}`]" :style="{ left: `${item.x}px`, top: `${item.y}px`, width: `${item.w}px`, height: `${item.h}px`, zIndex: item.zIndex ?? index + 1, color: item.textColor || '#3a3430', fontSize: `${item.fontSize ?? 14}px` }">
         <div v-if="item.type === 'text' || item.type === 'quote' || item.type === 'table'" :class="item.type === 'table' ? 'canvas-rich-text' : 'canvas-rich-text reader-canvas-markdown canvas-markdown-preview'" :style="{ color: item.textColor || '#3a3430', fontSize: `${item.fontSize ?? 14}px` }" v-html="getCanvasTextHtml(item)"></div>
         <pre v-else-if="item.type === 'code'">{{ item.content }}</pre>
-        <img v-else-if="item.type === 'image' && item.content.startsWith('data:image/')" class="canvas-image-preview" :src="item.content" alt="" />
+        <img v-else-if="item.type === 'image' && item.content" class="canvas-image-preview" :src="item.content" :alt="item.alt || ''" />
         <div v-else-if="item.type === 'image'" class="reader-canvas-placeholder">{{ item.content }}</div>
+        <div v-else-if="item.type === 'video' && getVideoSource(item.content)" class="canvas-video-frame">
+          <video v-if="getVideoSource(item.content)?.kind === 'video'" :src="getVideoSource(item.content).src" controls preload="metadata"></video>
+          <iframe v-else-if="getVideoSource(item.content)?.kind === 'embed'" :src="getVideoSource(item.content).src" title="埋め込み動画" loading="lazy" allow="fullscreen; picture-in-picture" sandbox="allow-scripts allow-same-origin allow-presentation" allowfullscreen></iframe>
+        </div>
         <svg v-else-if="item.type === 'shape'" class="canvas-shape" :style="{ stroke: item.color || '#b96c50', fill: item.fillColor || 'rgba(198,111,81,.08)', strokeWidth: item.strokeWidth ?? 2 }" viewBox="0 0 160 100" preserveAspectRatio="none" aria-hidden="true">
           <rect v-if="item.shape === 'rectangle'" x="12" y="12" width="136" height="76" :rx="item.cornerRadius ?? 8" />
           <ellipse v-else-if="item.shape === 'ellipse'" cx="80" cy="50" rx="66" ry="36" />

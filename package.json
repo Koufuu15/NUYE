@@ -4,9 +4,28 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
-    "build": "vite build",
-    "preview": "vite preview --host 0.0.0.0"
+    "dev": "vite --mode development",
+
+    "dev:local": "vite --mode development",
+    "dev:stg": "vite --mode stg",
+    "dev:prd": "vite --mode prd",
+
+    "dev:api": "wrangler pages dev dist --port 8788 --env-file env/actual/.dev.vars.development",
+    "dev:api:stg": "wrangler pages dev dist --port 8788 --env-file env/actual/.dev.vars.stg",
+    
+    "build": "vite build --mode prd",
+    "build:local": "vite build --mode development",
+    "build:stg": "vite build --mode stg",
+    "build:prd": "vite build --mode prd",
+
+    "preview": "vite preview --host 0.0.0.0",
+
+    "supabase:start": "supabase start",
+    "supabase:stop": "supabase stop",
+    "supabase:status": "supabase status",
+
+    "db:push:staging": "supabase db push --db-url \"$STAGING_DB_URL\"",
+    "db:push:production": "supabase db push --db-url \"$PRODUCTION_DB_URL\""
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
@@ -19,7 +38,9 @@
     "@tiptap/pm": "^2.11.5",
     "@tiptap/starter-kit": "^2.11.5",
     "@tiptap/vue-3": "^2.11.5",
+    "ai": "^7.0.184",
     "lucide-vue-next": "^0.468.0",
+    "ollama-ai-provider-v2": "^4.1.0",
     "vue": "^3.5.13",
     "vue-router": "^4.5.0"
   },
@@ -27,7 +48,9 @@
     "@vitejs/plugin-vue": "^5.2.1",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.5.1",
+    "supabase": "^3.5.0",
     "tailwindcss": "^3.4.17",
-    "vite": "^6.0.7"
+    "vite": "^6.0.7",
+    "wrangler": "^4.169.1"
   }
 }

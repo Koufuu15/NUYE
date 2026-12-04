@@ -63,6 +63,12 @@ function toArticle(row, tags = []) {
         autoSummaryEnabled: typeof contentJson.autoSummaryEnabled === 'boolean' ? contentJson.autoSummaryEnabled : true,
     };
 }
+function getUserName(user, fallbackEmail = '') {
+    return user.user_metadata.name
+        ?? user.user_metadata.full_name
+        ?? user.user_metadata.user_name
+        ?? (fallbackEmail.split('@')[0] || 'ユーザー');
+}
 async function loadRemoteArticles() {
     if (!supabase)
         return readLocal();
@@ -232,7 +238,7 @@ export async function signIn(email, password) {
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     if (error)
         throw error;
-    return { id: data.user.id, email: data.user.email ?? email, name: data.user.user_metadata.name ?? email.split('@')[0] };
+    return { id: data.user.id, email: data.user.email ?? email, name: getUserName(data.user, email) };
 }
 export async function signUp(name, email, password) {
     if (!supabase) {
@@ -246,6 +252,16 @@ export async function signUp(name, email, password) {
     if (!data.user)
         throw new Error('アカウントを作成できませんでした。');
     return { id: data.user.id, email: data.user.email ?? email, name };
+}
+export async function signInWithProvider(provider) {
+    if (!supabase)
+        throw new Error('ソーシャルログインを利用するにはSupabaseの設定が必要です。');
+    const { error } = await supabase.auth.signInWithOAuth({
+        provider,
+        options: { redirectTo: `${window.location.origin}/auth` },
+    });
+    if (error)
+        throw error;
 }
 export async function getCurrentUser() {
     if (!supabase) {
@@ -265,7 +281,7 @@ export async function getCurrentUser() {
     return {
         id: data.user.id,
         email: data.user.email ?? '',
-        name: data.user.user_metadata.name ?? data.user.email?.split('@')[0] ?? 'ユーザー',
+        name: getUserName(data.user, data.user.email ?? ''),
     };
 }
 export async function signOut() {
@@ -274,6 +290,28 @@ export async function signOut() {
         return;
     }
     const { error } = await supabase.auth.signOut();
+    if (error)
+        throw error;
+}
+export async function deleteAccount() {
+    if (!supabase) {
+        localStorage.removeItem(SESSION_KEY);
+        return;
+    }
+    const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError)
+        throw sessionError;
+    if (!session)
+        throw new Error('退会するにはログインしてください。');
+    const response = await fetch('/api/delete-account', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.access_token}` },
+    });
+    if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || 'アカウントを削除できませんでした。');
+    }
+    const { error } = await supabase.auth.signOut({ scope: 'local' });
     if (error)
         throw error;
 }

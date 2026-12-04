@@ -1,0 +1,9 @@
+# Local Supabase project values from `supabase status`.
+SUPABASE_URL=http://127.0.0.1:54321
+SUPABASE_PUBLISHABLE_KEY=
+SUPABASE_SECRET_KEY=
+
+# Local AI provider. Ollama must be running with this model pulled.
+AI_PROVIDER=ollama
+OLLAMA_BASE_URL=http://127.0.0.1:11434/api
+OLLAMA_MODEL=qwen3.5:4b

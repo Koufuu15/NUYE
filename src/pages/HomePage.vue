@@ -64,6 +64,36 @@ onMounted(async () => {
       <div><span class="feature-icon"><Sparkles :size="17" /></span><span><b>伝わる記事ができる</b><small>あなたらしい表現で届けよう</small></span></div>
     </section>
 
+    <section class="voice-section section-wrap" aria-labelledby="voice-heading">
+      <div class="section-heading">
+        <div><div class="eyebrow"><span class="eyebrow-line"></span> MADE WITH NUYE</div><h2 id="voice-heading">ユーザーからの声</h2><p>文章も図も、ひとつの場所で。NUYEで広がる記事づくり。</p></div>
+        <span class="voice-disclaimer">コメントは掲載イメージです</span>
+      </div>
+      <div class="voice-layout">
+        <div class="voice-quotes">
+          <article class="voice-card">
+            <span class="voice-mark">“</span>
+            <blockquote>文章だけでは伝えにくい仕組みも、図やコードを並べて説明できる。</blockquote>
+            <div class="voice-person"><span class="avatar">書</span><span><b>書く人の視点</b><small>伝えたいことを記事に</small></span></div>
+          </article>
+          <article class="voice-card voice-card-sage">
+            <span class="voice-mark">“</span>
+            <blockquote>見た目で流れがつかめるから、難しいテーマにも入りやすい。</blockquote>
+            <div class="voice-person"><span class="avatar">読</span><span><b>読む人の視点</b><small>知りたいことを、わかりやすく</small></span></div>
+          </article>
+        </div>
+        <div class="voice-article">
+          <div class="voice-article-label"><Sparkles :size="13" /> NUYEで公開された記事</div>
+          <ArticleCard v-if="featured" :article="featured" />
+          <div v-else class="voice-empty-article">
+            <PenLine :size="22" />
+            <b>あなたの記事が、ここに並びます</b>
+            <RouterLink to="/editor/new" class="text-link">記事を書いてみる <ArrowRight :size="14" /></RouterLink>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="discover" class="discover-section section-wrap">
       <div class="section-heading">
         <div><div class="eyebrow"><span class="eyebrow-line"></span> DISCOVER</div><h2>知りたい、つくりたい。</h2><p>技術をもっと身近にする、みんなの記事。</p></div>
